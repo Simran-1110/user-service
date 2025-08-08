@@ -1,4 +1,4 @@
-package com.nuclei.user_service;
+package com.nuclei.user;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
