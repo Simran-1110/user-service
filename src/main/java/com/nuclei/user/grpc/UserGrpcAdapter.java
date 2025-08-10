@@ -1,5 +1,6 @@
 package com.nuclei.user.grpc;
 
+import com.nuclei.user.exception.NotFoundException;
 import com.nuclei.user.service.port.UserPort;
 import com.nuclei.user.v1.messages.*;
 import com.nuclei.user.v1.services.UserServiceGrpc;
@@ -53,17 +54,38 @@ public class UserGrpcAdapter extends UserServiceGrpc.UserServiceImplBase {
   @Override
   public void updateUser(UpdateUserRequest request, StreamObserver<UpdateUserResponse> responseObserver) {
     try {
-      User proto = User.newBuilder()
-          .setFullName(request.getFullName())
-          .setEmail(request.getEmail())
-          .setPhone(request.getPhone())
-          .setGender(request.getGender())
-          .setRole(request.getRole())
-          .build();
+      // Fetch existing user from DB
+      User existingUser = userPort.getUserById(request.getId());
 
-      User updated = userPort.updateUser(request.getId(), proto);
+      // Start building from existing values
+      User.Builder builder = existingUser.toBuilder();
+
+      // Only update if the field is provided in request
+      if (request.hasFullName()) {
+        builder.setFullName(request.getFullName());
+      }
+      if (request.hasEmail()) {
+        builder.setEmail(request.getEmail());
+      }
+      if (request.hasPhone()) {
+        builder.setPhone(request.getPhone());
+      }
+      if (request.hasGender()) {
+        builder.setGender(request.getGender());
+      }
+      if (request.hasRole()) {
+        builder.setRole(request.getRole());
+      }
+
+      // Build the merged user proto
+      User updatedProto = builder.build();
+
+      // Save changes
+      User updated = userPort.updateUser(request.getId(), updatedProto);
+
       responseObserver.onNext(UpdateUserResponse.newBuilder().setUser(updated).build());
       responseObserver.onCompleted();
+
     } catch (com.nuclei.user.exception.NotFoundException nfe) {
       responseObserver.onError(Status.NOT_FOUND.withDescription(nfe.getMessage()).asRuntimeException());
     } catch (Exception ex) {
@@ -71,35 +93,57 @@ public class UserGrpcAdapter extends UserServiceGrpc.UserServiceImplBase {
     }
   }
 
+
   @Override
   public void deleteUser(DeleteUserRequest request, StreamObserver<DeleteUserResponse> responseObserver) {
     try {
       boolean ok = userPort.deleteUser(request.getId());
-      responseObserver.onNext(DeleteUserResponse.newBuilder().setSuccess(ok).build());
+      responseObserver.onNext(
+          DeleteUserResponse.newBuilder()
+              .setSuccess(ok)
+              .build()
+      );
       responseObserver.onCompleted();
+    } catch (NotFoundException ex) {
+      responseObserver.onError(Status.NOT_FOUND.withDescription(ex.getMessage()).asRuntimeException());
     } catch (Exception ex) {
-      responseObserver.onError(Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException());
+      responseObserver.onError(
+          Status.INTERNAL.withDescription("Internal error")
+              .withCause(ex)
+              .asRuntimeException()
+      );
     }
   }
 
   @Override
   public void listUsers(ListUsersRequest request, StreamObserver<ListUsersResponse> responseObserver) {
     try {
-      int page = Math.max(1, request.getPage());
-      int pageSize = Math.max(1, request.getPageSize());
+      int page = request.getPage() > 0 ? request.getPage() : 1;
+      int pageSize = request.getPageSize() > 0 ? request.getPageSize() : Integer.MAX_VALUE;
+
       Pageable pageable = PageRequest.of(page - 1, pageSize);
 
-      var pageResult = userPort.listUsers(request.getRoleFilter().name(), pageable);
+      String roleFilter = null;
+      if (request.getRoleFilter() != UserRole.DUMMY_USER_ROLE) {
+        roleFilter = request.getRoleFilter().name();
+      }
+
+      var pageResult = userPort.listUsers(roleFilter, pageable);
+
       ListUsersResponse.Builder resp = ListUsersResponse.newBuilder()
           .setTotal((int) pageResult.getTotalElements())
           .setPage(page)
           .setPageSize(pageSize);
 
-      pageResult.getContent().forEach(u -> resp.addUsers(u));
+      pageResult.getContent().forEach(resp::addUsers);
+
       responseObserver.onNext(resp.build());
       responseObserver.onCompleted();
+
     } catch (Exception ex) {
-      responseObserver.onError(Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException());
+      responseObserver.onError(
+          Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException()
+      );
     }
   }
 }

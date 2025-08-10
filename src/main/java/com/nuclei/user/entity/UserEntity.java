@@ -1,8 +1,8 @@
 package com.nuclei.user.entity;
 
 import lombok.*;
+
 import javax.persistence.*;
-import java.time.Instant;
 
 @Entity
 @Table(name = "users", uniqueConstraints = @UniqueConstraint(columnNames = {"email"}))
@@ -11,7 +11,7 @@ import java.time.Instant;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserEntity {
+public class UserEntity extends Auditable {
 
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -31,20 +31,4 @@ public class UserEntity {
 
   @Column(length = 50)
   private String role;
-
-  @Column(name = "created_at", nullable = false, updatable = false)
-  private Instant createdAt;
-
-  @Column(name = "updated_at")
-  private Instant updatedAt;
-
-  @PrePersist
-  protected void onCreate() {
-    this.createdAt = Instant.now();
-  }
-
-  @PreUpdate
-  protected void onUpdate() {
-    this.updatedAt = Instant.now();
-  }
 }

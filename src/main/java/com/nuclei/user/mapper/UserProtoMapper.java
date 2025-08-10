@@ -24,8 +24,6 @@ public interface UserProtoMapper {
   @Mapping(source = "phone", target = "phone")
   @Mapping(source = "gender", target = "gender", qualifiedByName = "genderEnumToString")
   @Mapping(source = "role", target = "role", qualifiedByName = "roleEnumToString")
-  @Mapping(target = "createdAt", ignore = true)
-  @Mapping(target = "updatedAt", ignore = true)
   UserEntity toEntity(User proto);
 
   /**

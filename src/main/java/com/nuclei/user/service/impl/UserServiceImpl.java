@@ -54,8 +54,8 @@ public class UserServiceImpl implements UserPort {
   @Transactional(readOnly = true)
   public User getUserById(String id) {
     Long pk = parseId(id);
-    UserEntity entity = userRepository.findById(pk)
-        .orElseThrow(() -> new NotFoundException("User not found with id: " + id));
+    UserEntity entity = userRepository.findByIdAndStatusTrue(pk)
+        .orElseThrow(() -> new NotFoundException("User not found or has been deleted with id: " + id));
     return mapper.toProto(entity);
   }
 
@@ -82,10 +82,11 @@ public class UserServiceImpl implements UserPort {
   @Transactional
   public boolean deleteUser(String id) {
     Long pk = parseId(id);
-    if (!userRepository.existsById(pk)) {
-      return false;
-    }
-    userRepository.deleteById(pk);
+    UserEntity user = userRepository.findById(pk)
+        .orElseThrow(() -> new NotFoundException("User not found with id " + id));
+
+    user.setStatus(false); // mark as deleted
+    userRepository.save(user);
     return true;
   }
 
@@ -94,7 +95,7 @@ public class UserServiceImpl implements UserPort {
   public Page<User> listUsers(String roleFilter, Pageable pageable) {
     Page<UserEntity> page;
     if (roleFilter == null || roleFilter.isEmpty()) {
-      page = userRepository.findAll(pageable);
+      page = userRepository.findByStatusTrue(pageable);
     } else {
       page = userRepository.findByRole(roleFilter, pageable);
     }
