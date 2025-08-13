@@ -11,7 +11,7 @@ spring:
 logging:
   level:
     root: INFO
-    com.nuclei.assignment3: DEBUG
+    com.nuclei: DEBUG
 
 server:
   port: 8080
