@@ -1,26 +1,29 @@
 package com.nuclei.user.grpc;
 
 import com.nuclei.user.exception.NotFoundException;
-import com.nuclei.user.service.port.UserPort;
+import com.nuclei.user.service.IUserService;
 import com.nuclei.user.v1.messages.*;
 import com.nuclei.user.v1.services.UserServiceGrpc;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
-import net.devh.boot.grpc.server.service.GrpcService;
 import lombok.RequiredArgsConstructor;
+import net.devh.boot.grpc.server.service.GrpcService;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 
 @GrpcService
 @RequiredArgsConstructor
-public class UserGrpcAdapter extends UserServiceGrpc.UserServiceImplBase {
+public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
 
-  private final UserPort userPort;
+  private final IUserService IUserService;
 
   @Override
-  public void createUser(CreateUserRequest request, StreamObserver<CreateUserResponse> responseObserver) {
+  public void createUser(
+      final CreateUserRequest request,
+      final StreamObserver<CreateUserResponse> responseObserver
+  ) {
     try {
-      User protoUser = User.newBuilder()
+      final User protoUser = User.newBuilder()
           .setFullName(request.getFullName())
           .setEmail(request.getEmail())
           .setPhone(request.getPhone())
@@ -28,37 +31,51 @@ public class UserGrpcAdapter extends UserServiceGrpc.UserServiceImplBase {
           .setRole(request.getRole())
           .build();
 
-      User created = userPort.createUser(protoUser);
+      final User created = IUserService.createUser(protoUser);
       responseObserver.onNext(CreateUserResponse.newBuilder().setUser(created).build());
       responseObserver.onCompleted();
     } catch (IllegalArgumentException ex) {
-      responseObserver.onError(Status.INVALID_ARGUMENT.withDescription(ex.getMessage()).asRuntimeException());
+      responseObserver.onError(
+          Status.INVALID_ARGUMENT.withDescription(ex.getMessage()).asRuntimeException()
+      );
     } catch (Exception ex) {
-      responseObserver.onError(Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException());
+      responseObserver.onError(
+          Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException()
+      );
     }
   }
 
   @Override
-  public void getUserById(GetUserByIdRequest request, StreamObserver<GetUserByIdResponse> responseObserver) {
+  public void getUserById(
+      final GetUserByIdRequest request,
+      final StreamObserver<GetUserByIdResponse> responseObserver
+  ) {
     try {
-      User user = userPort.getUserById(request.getId());
+      final User user = IUserService.getUserById(request.getId());
       responseObserver.onNext(GetUserByIdResponse.newBuilder().setUser(user).build());
       responseObserver.onCompleted();
-    } catch (com.nuclei.user.exception.NotFoundException nfe) {
-      responseObserver.onError(Status.NOT_FOUND.withDescription(nfe.getMessage()).asRuntimeException());
+    } catch (NotFoundException nfe) {
+      responseObserver.onError(
+          Status.NOT_FOUND.withDescription(nfe.getMessage()).asRuntimeException()
+      );
     } catch (Exception ex) {
-      responseObserver.onError(Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException());
+      responseObserver.onError(
+          Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException()
+      );
     }
   }
 
   @Override
-  public void updateUser(UpdateUserRequest request, StreamObserver<UpdateUserResponse> responseObserver) {
+  public void updateUser(
+      final UpdateUserRequest request,
+      final StreamObserver<UpdateUserResponse> responseObserver
+  ) {
     try {
       // Fetch existing user from DB
-      User existingUser = userPort.getUserById(request.getId());
+      final User existingUser = IUserService.getUserById(request.getId());
 
       // Start building from existing values
-      User.Builder builder = existingUser.toBuilder();
+      final User.Builder builder = existingUser.toBuilder();
 
       // Only update if the field is provided in request
       if (request.hasFullName()) {
@@ -78,26 +95,33 @@ public class UserGrpcAdapter extends UserServiceGrpc.UserServiceImplBase {
       }
 
       // Build the merged user proto
-      User updatedProto = builder.build();
+      final User updatedProto = builder.build();
 
       // Save changes
-      User updated = userPort.updateUser(request.getId(), updatedProto);
+      final User updated = IUserService.updateUser(request.getId(), updatedProto);
 
       responseObserver.onNext(UpdateUserResponse.newBuilder().setUser(updated).build());
       responseObserver.onCompleted();
 
-    } catch (com.nuclei.user.exception.NotFoundException nfe) {
-      responseObserver.onError(Status.NOT_FOUND.withDescription(nfe.getMessage()).asRuntimeException());
+    } catch (NotFoundException nfe) {
+      responseObserver.onError(
+          Status.NOT_FOUND.withDescription(nfe.getMessage()).asRuntimeException()
+      );
     } catch (Exception ex) {
-      responseObserver.onError(Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException());
+      responseObserver.onError(
+          Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException()
+      );
     }
   }
 
 
   @Override
-  public void deleteUser(DeleteUserRequest request, StreamObserver<DeleteUserResponse> responseObserver) {
+  public void deleteUser(
+      final DeleteUserRequest request,
+      final StreamObserver<DeleteUserResponse> responseObserver
+  ) {
     try {
-      boolean ok = userPort.deleteUser(request.getId());
+      final boolean ok = IUserService.deleteUser(request.getId());
       responseObserver.onNext(
           DeleteUserResponse.newBuilder()
               .setSuccess(ok)
@@ -105,7 +129,9 @@ public class UserGrpcAdapter extends UserServiceGrpc.UserServiceImplBase {
       );
       responseObserver.onCompleted();
     } catch (NotFoundException ex) {
-      responseObserver.onError(Status.NOT_FOUND.withDescription(ex.getMessage()).asRuntimeException());
+      responseObserver.onError(
+          Status.NOT_FOUND.withDescription(ex.getMessage()).asRuntimeException()
+      );
     } catch (Exception ex) {
       responseObserver.onError(
           Status.INTERNAL.withDescription("Internal error")
@@ -116,21 +142,24 @@ public class UserGrpcAdapter extends UserServiceGrpc.UserServiceImplBase {
   }
 
   @Override
-  public void listUsers(ListUsersRequest request, StreamObserver<ListUsersResponse> responseObserver) {
+  public void listUsers(
+      final ListUsersRequest request,
+      final StreamObserver<ListUsersResponse> responseObserver
+  ) {
     try {
-      int page = request.getPage() > 0 ? request.getPage() : 1;
-      int pageSize = request.getPageSize() > 0 ? request.getPageSize() : Integer.MAX_VALUE;
+      final int page = request.getPage() > 0 ? request.getPage() : 1;
+      final int pageSize = request.getPageSize() > 0 ? request.getPageSize() : Integer.MAX_VALUE;
 
-      Pageable pageable = PageRequest.of(page - 1, pageSize);
+      final Pageable pageable = PageRequest.of(page - 1, pageSize);
 
       String roleFilter = null;
       if (request.getRoleFilter() != UserRole.DUMMY_USER_ROLE) {
         roleFilter = request.getRoleFilter().name();
       }
 
-      var pageResult = userPort.listUsers(roleFilter, pageable);
+      final var pageResult = IUserService.listUsers(roleFilter, pageable);
 
-      ListUsersResponse.Builder resp = ListUsersResponse.newBuilder()
+      final ListUsersResponse.Builder resp = ListUsersResponse.newBuilder()
           .setTotal((int) pageResult.getTotalElements())
           .setPage(page)
           .setPageSize(pageSize);

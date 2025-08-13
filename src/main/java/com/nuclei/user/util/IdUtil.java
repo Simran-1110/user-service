@@ -7,7 +7,7 @@ public final class IdUtil {
   /**
    * Parse a String id into Long. Throws IllegalArgumentException if invalid.
    */
-  public static Long parseId(String id) {
+  public static Long parseId(final String id) {
     if (id == null || id.isEmpty()) {
       throw new IllegalArgumentException("id must be provided");
     }
