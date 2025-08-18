@@ -3,8 +3,11 @@ package com.nuclei.user.service.impl;
 import com.nuclei.user.entity.UserEntity;
 import com.nuclei.user.exception.NotFoundException;
 import com.nuclei.user.mapper.UserProtoMapper;
+import com.nuclei.user.repository.JpaAddressRepository;
 import com.nuclei.user.repository.JpaUserRepository;
+import com.nuclei.user.v1.messages.CreateUserRequest;
 import com.nuclei.user.v1.messages.Gender;
+import com.nuclei.user.v1.messages.UpdateUserRequest;
 import com.nuclei.user.v1.messages.User;
 import com.nuclei.user.v1.messages.UserRole;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,7 +17,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 
-import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -27,9 +30,11 @@ class UserServiceImplTest {
   private JpaUserRepository userRepository;
 
   @Mock
+  private JpaAddressRepository addressRepository;
+
+  @Mock
   private UserProtoMapper mapper;
 
-  @InjectMocks
   private UserServiceImpl service;
 
   private User protoUser;
@@ -38,6 +43,7 @@ class UserServiceImplTest {
   @BeforeEach
   void setUp() {
     MockitoAnnotations.openMocks(this);
+    service = new UserServiceImpl(userRepository, addressRepository, mapper);
 
     protoUser = User.newBuilder()
         .setId("1")
@@ -64,25 +70,40 @@ class UserServiceImplTest {
 
   @Test
   void createUser_Success() {
-    when(userRepository.findByEmail(protoUser.getEmail())).thenReturn(Optional.empty());
-    when(mapper.toEntity(protoUser)).thenReturn(entity);
+    CreateUserRequest req = CreateUserRequest.newBuilder()
+        .setFullName(protoUser.getFullName())
+        .setEmail(protoUser.getEmail())
+        .setPhone(protoUser.getPhone())
+        .setGender(protoUser.getGender())
+        .setRole(protoUser.getRole())
+        .setPassword("secret")
+        .build();
+
+    when(userRepository.findByEmail(req.getEmail())).thenReturn(Optional.empty());
+    when(mapper.toEntity(any(User.class))).thenReturn(entity);
     when(userRepository.save(any(UserEntity.class))).thenReturn(entity);
     when(mapper.toProto(entity)).thenReturn(protoUser);
+    when(addressRepository.findByUserAndStatusTrue(any())).thenReturn(Collections.emptyList());
 
-    User result = service.createUser(protoUser);
+    User result = service.createUser(req);
 
     assertNotNull(result);
     assertEquals(protoUser, result);
-    verify(userRepository).findByEmail(protoUser.getEmail());
+    verify(userRepository).findByEmail(req.getEmail());
     verify(userRepository).save(entity);
   }
 
   @Test
   void createUser_EmailExists_ThrowsException() {
-    when(userRepository.findByEmail(protoUser.getEmail())).thenReturn(Optional.of(entity));
+    CreateUserRequest req = CreateUserRequest.newBuilder()
+        .setFullName(protoUser.getFullName())
+        .setEmail(protoUser.getEmail())
+        .setPassword("secret")
+        .build();
+    when(userRepository.findByEmail(req.getEmail())).thenReturn(Optional.of(entity));
 
     IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-        () -> service.createUser(protoUser));
+        () -> service.createUser(req));
 
     assertTrue(ex.getMessage().contains("Email already exists"));
     verify(userRepository, never()).save(any());
@@ -96,6 +117,7 @@ class UserServiceImplTest {
   void getUserById_Success() {
     when(userRepository.findByIdAndStatusTrue(1L)).thenReturn(Optional.of(entity));
     when(mapper.toProto(entity)).thenReturn(protoUser);
+    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
 
     User result = service.getUserById("1");
 
@@ -118,20 +140,21 @@ class UserServiceImplTest {
     when(userRepository.findById(1L)).thenReturn(Optional.of(entity));
     when(userRepository.save(any(UserEntity.class))).thenReturn(entity);
     when(mapper.toProto(entity)).thenReturn(protoUser);
+    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
 
-    User result = service.updateUser("1", protoUser);
+    UpdateUserRequest req = UpdateUserRequest.newBuilder().setId("1").setFullName("John Doe").build();
+    User result = service.updateUser(req);
 
     assertEquals(protoUser, result);
     assertEquals("John Doe", entity.getFullName());
-    assertEquals("MALE", entity.getGender());
-    assertEquals("ADMIN", entity.getRole());
   }
 
   @Test
   void updateUser_NotFound_ThrowsException() {
     when(userRepository.findById(1L)).thenReturn(Optional.empty());
 
-    assertThrows(NotFoundException.class, () -> service.updateUser("1", protoUser));
+    UpdateUserRequest req = UpdateUserRequest.newBuilder().setId("1").build();
+    assertThrows(NotFoundException.class, () -> service.updateUser(req));
   }
 
   // -----------------------------
@@ -165,8 +188,9 @@ class UserServiceImplTest {
     Page<UserEntity> pageEntities = new PageImpl<>(List.of(entity));
     when(userRepository.findByStatusTrue(any(Pageable.class))).thenReturn(pageEntities);
     when(mapper.toProto(entity)).thenReturn(protoUser);
+    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
 
-    Page<User> result = service.listUsers(null, Pageable.unpaged());
+    Page<User> result = service.listUsers(1, 10, null, com.nuclei.user.util.JwtUtil.generateToken("a@b.com", "ADMIN"));
 
     assertEquals(1, result.getTotalElements());
     assertEquals(protoUser, result.getContent().get(0));
@@ -175,10 +199,11 @@ class UserServiceImplTest {
   @Test
   void listUsers_WithRoleFilter() {
     Page<UserEntity> pageEntities = new PageImpl<>(List.of(entity));
-    when(userRepository.findByRole(eq("ADMIN"), any(Pageable.class))).thenReturn(pageEntities);
+    when(userRepository.findByRoleAndStatusTrue(eq("ADMIN"), any(Pageable.class))).thenReturn(pageEntities);
     when(mapper.toProto(entity)).thenReturn(protoUser);
+    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
 
-    Page<User> result = service.listUsers("ADMIN", Pageable.unpaged());
+    Page<User> result = service.listUsers(1, 10, "ADMIN", com.nuclei.user.util.JwtUtil.generateToken("a@b.com", "SUPER_ADMIN"));
 
     assertEquals(1, result.getTotalElements());
     assertEquals(protoUser, result.getContent().get(0));

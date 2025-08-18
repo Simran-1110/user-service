@@ -11,7 +11,7 @@ public interface JpaUserRepository extends JpaRepository<UserEntity, Long> {
 
   Optional<UserEntity> findByEmail(String email);
 
-  Page<UserEntity> findByRole(String role, Pageable pageable);
+  Page<UserEntity> findByRoleAndStatusTrue(String role, Pageable pageable);
 
   Page<UserEntity> findByStatusTrue(Pageable pageable);
 

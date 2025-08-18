@@ -13,7 +13,7 @@ import org.mockito.*;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
-import org.springframework.data.domain.Pageable;
+import com.nuclei.user.util.JwtUtil;
 
 import java.util.List;
 
@@ -72,7 +72,7 @@ class UserGrpcControllerTest {
 
   @Test
   void createUser_Success() {
-    when(userService.createUser(any(User.class))).thenReturn(protoUser);
+    when(userService.createUser(any(CreateUserRequest.class))).thenReturn(protoUser);
 
     CreateUserRequest request = CreateUserRequest.newBuilder()
         .setFullName("John Doe")
@@ -80,6 +80,7 @@ class UserGrpcControllerTest {
         .setPhone("1234567890")
         .setGender(Gender.MALE)
         .setRole(UserRole.ADMIN)
+        .setPassword("secret")
         .build();
 
     TestStreamObserver<CreateUserResponse> observer = new TestStreamObserver<>();
@@ -93,7 +94,7 @@ class UserGrpcControllerTest {
 
   @Test
   void createUser_EmailExists_ThrowsInvalidArgument() {
-    when(userService.createUser(any(User.class))).thenThrow(new IllegalArgumentException("Email exists"));
+    when(userService.createUser(any(CreateUserRequest.class))).thenThrow(new IllegalArgumentException("Email exists"));
 
     CreateUserRequest request = CreateUserRequest.newBuilder()
         .setFullName("John Doe")
@@ -110,7 +111,7 @@ class UserGrpcControllerTest {
 
   @Test
   void createUser_InternalError() {
-    when(userService.createUser(any(User.class))).thenThrow(new RuntimeException("DB error"));
+    when(userService.createUser(any(CreateUserRequest.class))).thenThrow(new RuntimeException("DB error"));
 
     TestStreamObserver<CreateUserResponse> observer = new TestStreamObserver<>();
     controller.createUser(CreateUserRequest.getDefaultInstance(), observer);
@@ -161,8 +162,7 @@ class UserGrpcControllerTest {
 
   @Test
   void updateUser_Success() {
-    when(userService.getUserById("1")).thenReturn(protoUser);
-    when(userService.updateUser(eq("1"), any(User.class))).thenReturn(protoUser);
+    when(userService.updateUser(any(UpdateUserRequest.class))).thenReturn(protoUser);
 
     UpdateUserRequest request = UpdateUserRequest.newBuilder()
         .setId("1")
@@ -178,7 +178,7 @@ class UserGrpcControllerTest {
 
   @Test
   void updateUser_NotFound() {
-    when(userService.getUserById("1")).thenThrow(new NotFoundException("Missing"));
+    when(userService.updateUser(any(UpdateUserRequest.class))).thenThrow(new NotFoundException("Missing"));
 
     TestStreamObserver<UpdateUserResponse> observer = new TestStreamObserver<>();
     controller.updateUser(UpdateUserRequest.newBuilder().setId("1").build(), observer);
@@ -188,7 +188,7 @@ class UserGrpcControllerTest {
 
   @Test
   void updateUser_InternalError() {
-    when(userService.getUserById("1")).thenThrow(new RuntimeException("DB error"));
+    when(userService.updateUser(any(UpdateUserRequest.class))).thenThrow(new RuntimeException("DB error"));
 
     TestStreamObserver<UpdateUserResponse> observer = new TestStreamObserver<>();
     controller.updateUser(UpdateUserRequest.newBuilder().setId("1").build(), observer);
@@ -238,12 +238,13 @@ class UserGrpcControllerTest {
   @Test
   void listUsers_WithRoleFilter() {
     Page<User> page = new PageImpl<>(List.of(protoUser));
-    when(userService.listUsers(eq("ADMIN"), any(Pageable.class))).thenReturn(page);
+    when(userService.listUsers(anyInt(), anyInt(), any(), anyString())).thenReturn(page);
 
     ListUsersRequest request = ListUsersRequest.newBuilder()
         .setPage(1)
         .setPageSize(10)
         .setRoleFilter(UserRole.ADMIN)
+        .setAccessToken(JwtUtil.generateToken("admin@example.com", "ADMIN"))
         .build();
 
     TestStreamObserver<ListUsersResponse> observer = new TestStreamObserver<>();
@@ -257,12 +258,13 @@ class UserGrpcControllerTest {
   @Test
   void listUsers_NoRoleFilter_DefaultsApplied() {
     Page<User> page = new PageImpl<>(List.of(protoUser));
-    when(userService.listUsers(isNull(), any(Pageable.class))).thenReturn(page);
+    when(userService.listUsers(anyInt(), anyInt(), any(), anyString())).thenReturn(page);
 
     ListUsersRequest request = ListUsersRequest.newBuilder()
         .setPage(0) // should default to 1
         .setPageSize(0) // should default to max
         .setRoleFilter(UserRole.DUMMY_USER_ROLE)
+        .setAccessToken(JwtUtil.generateToken("admin@example.com", "SUPER_ADMIN"))
         .build();
 
     TestStreamObserver<ListUsersResponse> observer = new TestStreamObserver<>();
@@ -274,11 +276,19 @@ class UserGrpcControllerTest {
 
   @Test
   void listUsers_InternalError() {
-    when(userService.listUsers(any(), any(Pageable.class))).thenThrow(new RuntimeException("DB error"));
+    when(userService.listUsers(anyInt(), anyInt(), any(), anyString())).thenThrow(new RuntimeException("DB error"));
 
     TestStreamObserver<ListUsersResponse> observer = new TestStreamObserver<>();
-    controller.listUsers(ListUsersRequest.getDefaultInstance(), observer);
+    controller.listUsers(ListUsersRequest.newBuilder().setAccessToken(JwtUtil.generateToken("admin@example.com","ADMIN")).build(), observer);
 
     assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+  }
+
+  @Test
+  void listUsers_PermissionDenied_WhenTokenInvalid() {
+    TestStreamObserver<ListUsersResponse> observer = new TestStreamObserver<>();
+    controller.listUsers(ListUsersRequest.newBuilder().setAccessToken("invalid.token").build(), observer);
+
+    assertEquals(Status.PERMISSION_DENIED.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
   }
 }

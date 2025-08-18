@@ -80,6 +80,12 @@ dependencies {
 	annotationProcessor "org.mapstruct:mapstruct-processor:1.5.5.Final"
 	compileOnly 'org.apache.tomcat:annotations-api:6.0.53' // Java 11 workaround
 
+	// Security (crypto only)
+	implementation 'org.springframework.security:spring-security-crypto:5.8.11'
+	implementation 'io.jsonwebtoken:jjwt-api:0.11.5'
+	runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.11.5'
+	runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.11.5'
+
 // Logging
 	implementation 'org.slf4j:slf4j-api:1.7.36'
 	implementation 'ch.qos.logback:logback-core:1.2.12'

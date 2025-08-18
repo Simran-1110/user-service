@@ -6,16 +6,16 @@ import com.nuclei.user.v1.messages.*;
 import com.nuclei.user.v1.services.UserServiceGrpc;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
-import lombok.RequiredArgsConstructor;
 import net.devh.boot.grpc.server.service.GrpcService;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
 
 @GrpcService
-@RequiredArgsConstructor
 public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
 
   private final IUserService IUserService;
+
+  public UserGrpcController(final IUserService IUserService) {
+    this.IUserService = IUserService;
+  }
 
   @Override
   public void createUser(
@@ -23,15 +23,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<CreateUserResponse> responseObserver
   ) {
     try {
-      final User protoUser = User.newBuilder()
-          .setFullName(request.getFullName())
-          .setEmail(request.getEmail())
-          .setPhone(request.getPhone())
-          .setGender(request.getGender())
-          .setRole(request.getRole())
-          .build();
-
-      final User created = IUserService.createUser(protoUser);
+      final User created = IUserService.createUser(request);
       responseObserver.onNext(CreateUserResponse.newBuilder().setUser(created).build());
       responseObserver.onCompleted();
     } catch (IllegalArgumentException ex) {
@@ -40,7 +32,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       );
     } catch (Exception ex) {
       responseObserver.onError(
-          Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException()
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).withCause(ex).asRuntimeException()
       );
     }
   }
@@ -60,7 +52,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       );
     } catch (Exception ex) {
       responseObserver.onError(
-          Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException()
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).withCause(ex).asRuntimeException()
       );
     }
   }
@@ -71,34 +63,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<UpdateUserResponse> responseObserver
   ) {
     try {
-      // Fetch existing user from DB
-      final User existingUser = IUserService.getUserById(request.getId());
-
-      // Start building from existing values
-      final User.Builder builder = existingUser.toBuilder();
-
-      // Only update if the field is provided in request
-      if (request.hasFullName()) {
-        builder.setFullName(request.getFullName());
-      }
-      if (request.hasEmail()) {
-        builder.setEmail(request.getEmail());
-      }
-      if (request.hasPhone()) {
-        builder.setPhone(request.getPhone());
-      }
-      if (request.hasGender()) {
-        builder.setGender(request.getGender());
-      }
-      if (request.hasRole()) {
-        builder.setRole(request.getRole());
-      }
-
-      // Build the merged user proto
-      final User updatedProto = builder.build();
-
-      // Save changes
-      final User updated = IUserService.updateUser(request.getId(), updatedProto);
+      final User updated = IUserService.updateUser(request);
 
       responseObserver.onNext(UpdateUserResponse.newBuilder().setUser(updated).build());
       responseObserver.onCompleted();
@@ -109,7 +74,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       );
     } catch (Exception ex) {
       responseObserver.onError(
-          Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException()
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).withCause(ex).asRuntimeException()
       );
     }
   }
@@ -134,7 +99,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       );
     } catch (Exception ex) {
       responseObserver.onError(
-          Status.INTERNAL.withDescription("Internal error")
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage())
               .withCause(ex)
               .asRuntimeException()
       );
@@ -147,31 +112,89 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<ListUsersResponse> responseObserver
   ) {
     try {
-      final int page = request.getPage() > 0 ? request.getPage() : 1;
-      final int pageSize = request.getPageSize() > 0 ? request.getPageSize() : Integer.MAX_VALUE;
-
-      final Pageable pageable = PageRequest.of(page - 1, pageSize);
-
-      String roleFilter = null;
-      if (request.getRoleFilter() != UserRole.DUMMY_USER_ROLE) {
-        roleFilter = request.getRoleFilter().name();
+      // Authorization: only ADMIN or SUPER_ADMIN
+      if (!com.nuclei.user.util.JwtUtil.isAdminOrSuperAdmin(request.getAccessToken())) {
+        responseObserver.onError(Status.PERMISSION_DENIED.withDescription("Forbidden").asRuntimeException());
+        return;
       }
+      final var pageResult = IUserService.listUsers(
+          request.getPage(),
+          request.getPageSize(),
+          request.getRoleFilter() != UserRole.DUMMY_USER_ROLE ? request.getRoleFilter().name() : null,
+          request.getAccessToken()
+      );
 
-      final var pageResult = IUserService.listUsers(roleFilter, pageable);
-
-      final ListUsersResponse.Builder resp = ListUsersResponse.newBuilder()
-          .setTotal((int) pageResult.getTotalElements())
-          .setPage(page)
-          .setPageSize(pageSize);
-
-      pageResult.getContent().forEach(resp::addUsers);
-
-      responseObserver.onNext(resp.build());
+      responseObserver.onNext(
+          ListUsersResponse.newBuilder()
+              .setTotal((int) pageResult.getTotalElements())
+              .setPage(Math.max(request.getPage(), 1))
+              .setPageSize(request.getPageSize() > 0 ? request.getPageSize() : Integer.MAX_VALUE)
+              .addAllUsers(pageResult.getContent())
+              .build()
+      );
       responseObserver.onCompleted();
 
     } catch (Exception ex) {
       responseObserver.onError(
-          Status.INTERNAL.withDescription("Internal error").withCause(ex).asRuntimeException()
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).withCause(ex).asRuntimeException()
+      );
+    }
+  }
+
+  @Override
+  public void addAddressToUser(
+      final AddAddressToUserRequest request,
+      final StreamObserver<AddAddressToUserResponse> responseObserver
+  ) {
+    try {
+      final var result = IUserService.addAddressToUser(request.getUserId(), request.getAddress());
+      responseObserver.onNext(AddAddressToUserResponse.newBuilder().setAddress(result).build());
+      responseObserver.onCompleted();
+    } catch (NotFoundException nfe) {
+      responseObserver.onError(
+          Status.NOT_FOUND.withDescription(nfe.getMessage()).asRuntimeException()
+      );
+    } catch (Exception ex) {
+      responseObserver.onError(
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).withCause(ex).asRuntimeException()
+      );
+    }
+  }
+
+  @Override
+  public void listAddressesByUser(
+      final ListAddressesByUserRequest request,
+      final StreamObserver<ListAddressesByUserResponse> responseObserver
+  ) {
+    try {
+      final var list = IUserService.listAddressesByUser(request.getUserId());
+      responseObserver.onNext(
+          ListAddressesByUserResponse.newBuilder().addAllAddresses(list).build()
+      );
+      responseObserver.onCompleted();
+    } catch (NotFoundException nfe) {
+      responseObserver.onError(
+          Status.NOT_FOUND.withDescription(nfe.getMessage()).asRuntimeException()
+      );
+    } catch (Exception ex) {
+      responseObserver.onError(
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).withCause(ex).asRuntimeException()
+      );
+    }
+  }
+
+  @Override
+  public void login(
+      final LoginRequest request,
+      final StreamObserver<LoginResponse> responseObserver
+  ) {
+    try {
+      final LoginResponse response = IUserService.login(request);
+      responseObserver.onNext(response);
+      responseObserver.onCompleted();
+    } catch (Exception ex) {
+      responseObserver.onError(
+          Status.UNAUTHENTICATED.withDescription("Invalid credentials" + ex.getMessage()).asRuntimeException()
       );
     }
   }

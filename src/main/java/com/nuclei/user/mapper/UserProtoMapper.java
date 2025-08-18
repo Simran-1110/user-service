@@ -1,13 +1,14 @@
 package com.nuclei.user.mapper;
 
 import com.nuclei.user.entity.UserEntity;
+import com.nuclei.user.entity.AddressEntity;
 import com.nuclei.user.v1.messages.Gender;
 import com.nuclei.user.v1.messages.User;
 import com.nuclei.user.v1.messages.UserRole;
+import com.nuclei.user.v1.messages.Address;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.Named;
-import org.mapstruct.factory.Mappers;
 
 
 @Mapper(componentModel = "spring")
@@ -20,11 +21,9 @@ public interface UserProtoMapper {
    * - enums -> stored as String (enum.name())
    */
   @Mapping(target = "id", ignore = true)
-  @Mapping(source = "fullName", target = "fullName")
-  @Mapping(source = "email", target = "email")
-  @Mapping(source = "phone", target = "phone")
   @Mapping(source = "gender", target = "gender", qualifiedByName = "genderEnumToString")
   @Mapping(source = "role", target = "role", qualifiedByName = "roleEnumToString")
+  @Mapping(target = "addresses", ignore = true)
   UserEntity toEntity(User proto);
 
   /**
@@ -36,12 +35,16 @@ public interface UserProtoMapper {
       target = "id",
       expression = "java(entity.getId() == null ? \"\" : String.valueOf(entity.getId()))"
   )
-  @Mapping(source = "fullName", target = "fullName")
-  @Mapping(source = "email", target = "email")
-  @Mapping(source = "phone", target = "phone")
   @Mapping(source = "gender", target = "gender", qualifiedByName = "stringToGenderEnum")
   @Mapping(source = "role", target = "role", qualifiedByName = "stringToRoleEnum")
+  @Mapping(source = "phone", target = "phone", qualifiedByName = "decryptStringSafe")
+  @Mapping(target = "addressesList", ignore = true)
   User toProto(UserEntity entity);
+
+  // Address mappings (field names differ between entity and proto)
+  Address toProto(AddressEntity entity);
+
+  AddressEntity toEntity(Address address);
 
   // -----------------------
   // helpers for enum/string
@@ -78,6 +81,16 @@ public interface UserProtoMapper {
       return UserRole.valueOf(role);
     } catch (IllegalArgumentException ex) {
       return UserRole.DUMMY_USER_ROLE;
+    }
+  }
+
+  @Named("decryptStringSafe")
+  default String decryptStringSafe(String encrypted) {
+    if (encrypted == null) return null;
+    try {
+      return com.nuclei.user.util.AesEncryptor.decrypt(encrypted);
+    } catch (Exception ex) {
+      return encrypted;
     }
   }
 }
