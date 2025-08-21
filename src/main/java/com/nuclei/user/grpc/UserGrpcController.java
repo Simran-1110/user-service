@@ -2,19 +2,28 @@ package com.nuclei.user.grpc;
 
 import com.nuclei.user.exception.NotFoundException;
 import com.nuclei.user.service.IUserService;
+import com.nuclei.user.util.UserAuthorizationUtil;
 import com.nuclei.user.v1.messages.*;
 import com.nuclei.user.v1.services.UserServiceGrpc;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
+import lombok.extern.slf4j.Slf4j;
 import net.devh.boot.grpc.server.service.GrpcService;
 
+@Slf4j
 @GrpcService
 public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
 
   private final IUserService IUserService;
+  private final UserAuthorizationUtil authorizationUtil;
 
-  public UserGrpcController(final IUserService IUserService) {
+  public UserGrpcController(
+      final IUserService IUserService,
+      final UserAuthorizationUtil authorizationUtil
+  ) {
+
     this.IUserService = IUserService;
+    this.authorizationUtil = authorizationUtil;
   }
 
   @Override
@@ -43,7 +52,10 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<GetUserByIdResponse> responseObserver
   ) {
     try {
-      final User user = IUserService.getUserById(request.getId());
+
+      final User user = IUserService.getUserById(request.getEmail());
+      log.info("getUserById: {}", user);
+      authorizationUtil.authorize(user);
       responseObserver.onNext(GetUserByIdResponse.newBuilder().setUser(user).build());
       responseObserver.onCompleted();
     } catch (NotFoundException nfe) {
@@ -86,7 +98,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<DeleteUserResponse> responseObserver
   ) {
     try {
-      final boolean ok = IUserService.deleteUser(request.getId());
+      final boolean ok = IUserService.deleteUser(request.getEmail());
       responseObserver.onNext(
           DeleteUserResponse.newBuilder()
               .setSuccess(ok)
@@ -113,7 +125,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
   ) {
     try {
       // Authorization: only ADMIN or SUPER_ADMIN
-      if (!com.nuclei.user.util.JwtUtil.isAdminOrSuperAdmin(request.getAccessToken())) {
+      if (com.nuclei.user.util.JwtUtil.isAdminOrSuperAdmin(request.getAccessToken())) {
         responseObserver.onError(Status.PERMISSION_DENIED.withDescription("Forbidden").asRuntimeException());
         return;
       }
@@ -147,7 +159,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<AddAddressToUserResponse> responseObserver
   ) {
     try {
-      final var result = IUserService.addAddressToUser(request.getUserId(), request.getAddress());
+      final var result = IUserService.addAddressToUser(request.getEmail(), request.getAddress());
       responseObserver.onNext(AddAddressToUserResponse.newBuilder().setAddress(result).build());
       responseObserver.onCompleted();
     } catch (NotFoundException nfe) {
@@ -167,7 +179,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<ListAddressesByUserResponse> responseObserver
   ) {
     try {
-      final var list = IUserService.listAddressesByUser(request.getUserId());
+      final var list = IUserService.listAddressesByUser(request.getEmail());
       responseObserver.onNext(
           ListAddressesByUserResponse.newBuilder().addAllAddresses(list).build()
       );

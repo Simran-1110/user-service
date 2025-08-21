@@ -10,9 +10,6 @@ public final class UpdateUserValidator {
     if (request == null) {
       throw new IllegalArgumentException("Request cannot be null");
     }
-    if (request.getId() == null || request.getId().isBlank()) {
-      throw new IllegalArgumentException("User ID is required for update");
-    }
     if (request.hasEmail() && !request.getEmail().contains("@")) {
       throw new IllegalArgumentException("Invalid email format");
     }

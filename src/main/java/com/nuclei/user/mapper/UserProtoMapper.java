@@ -9,9 +9,10 @@ import com.nuclei.user.v1.messages.Address;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.Named;
+import org.mapstruct.ReportingPolicy;
 
 
-@Mapper(componentModel = "spring")
+@Mapper(componentModel = "spring", unmappedTargetPolicy = ReportingPolicy.IGNORE)
 public interface UserProtoMapper {
 
   /**
@@ -38,12 +39,17 @@ public interface UserProtoMapper {
   @Mapping(source = "gender", target = "gender", qualifiedByName = "stringToGenderEnum")
   @Mapping(source = "role", target = "role", qualifiedByName = "stringToRoleEnum")
   @Mapping(source = "phone", target = "phone", qualifiedByName = "decryptStringSafe")
+  @Mapping(source = "email", target = "email", qualifiedByName = "decryptStringSafe")
   @Mapping(target = "addressesList", ignore = true)
   User toProto(UserEntity entity);
 
-  // Address mappings (field names differ between entity and proto)
+  // Address mappings with decryption for protected fields
+  @Mapping(source = "streetLine1", target = "streetLine1", qualifiedByName = "decryptStringSafe")
+  @Mapping(source = "streetLine2", target = "streetLine2", qualifiedByName = "decryptStringSafe")
+  @Mapping(source = "postalCode", target = "postalCode", qualifiedByName = "decryptStringSafe")
   Address toProto(AddressEntity entity);
 
+  // For entity, fields will be encrypted by listener on persist/update
   AddressEntity toEntity(Address address);
 
   // -----------------------
@@ -86,7 +92,9 @@ public interface UserProtoMapper {
 
   @Named("decryptStringSafe")
   default String decryptStringSafe(String encrypted) {
-    if (encrypted == null) return null;
+    if (encrypted == null) {
+      return null;
+    }
     try {
       return com.nuclei.user.util.AesEncryptor.decrypt(encrypted);
     } catch (Exception ex) {

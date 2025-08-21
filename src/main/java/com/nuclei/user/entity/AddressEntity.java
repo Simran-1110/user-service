@@ -9,6 +9,8 @@ import javax.persistence.Id;
 import javax.persistence.JoinColumn;
 import javax.persistence.ManyToOne;
 import javax.persistence.Table;
+import javax.persistence.Convert;
+import com.nuclei.user.util.AesStringAttributeConverter;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -33,9 +35,11 @@ public class AddressEntity extends Auditable {
   private UserEntity user;
 
   @Column(name = "street_line1", nullable = false, length = 255)
+  @Convert(converter = AesStringAttributeConverter.class)
   private String streetLine1;
 
   @Column(name = "street_line2", length = 255)
+  @Convert(converter = AesStringAttributeConverter.class)
   private String streetLine2;
 
   @Column(name = "city", nullable = false, length = 120)
@@ -44,7 +48,8 @@ public class AddressEntity extends Auditable {
   @Column(name = "state", nullable = false, length = 120)
   private String state;
 
-  @Column(name = "postal_code", nullable = false, length = 32)
+  @Column(name = "postal_code", nullable = false, length = 255)
+  @Convert(converter = AesStringAttributeConverter.class)
   private String postalCode;
 
   @Column(name = "country", nullable = false, length = 64)

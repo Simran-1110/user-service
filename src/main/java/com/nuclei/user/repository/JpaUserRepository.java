@@ -9,12 +9,14 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface JpaUserRepository extends JpaRepository<UserEntity, Long> {
 
-  Optional<UserEntity> findByEmail(String email);
+  Optional<UserEntity> findByEmailHash(String emailHash);
 
   Page<UserEntity> findByRoleAndStatusTrue(String role, Pageable pageable);
 
   Page<UserEntity> findByStatusTrue(Pageable pageable);
 
   Optional<UserEntity> findByIdAndStatusTrue(Long id);
+
+  Optional<UserEntity> findByEmailHashAndStatusTrue(String email);
 
 }

@@ -15,12 +15,14 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import com.nuclei.user.listener.SensitiveDataEncryptionListener;
+import javax.persistence.Convert;
+import com.nuclei.user.util.AesStringAttributeConverter;
 import java.util.List;
 import java.util.ArrayList;
 
 
 @Entity
-@Table(name = "users", uniqueConstraints = @UniqueConstraint(columnNames = {"email"}))
+@Table(name = "users", uniqueConstraints = @UniqueConstraint(columnNames = {"email_hash"}))
 @Getter
 @Setter
 @NoArgsConstructor
@@ -36,10 +38,15 @@ public class UserEntity extends Auditable {
   @Column(name = "full_name", nullable = false, length = 200)
   private String fullName;
 
-  @Column(name = "email", nullable = false, unique = true, length = 255)
+  @Column(name = "email", nullable = false, unique = false, length = 255)
+  @Convert(converter = AesStringAttributeConverter.class)
   private String email;
 
+  @Column(name = "email_hash", nullable = false, unique = true, length = 64)
+  private String emailHash;
+
   @Column(name = "phone", length = 255)
+  @Convert(converter = AesStringAttributeConverter.class)
   private String phone;
 
   @Column(name = "gender", length = 50)
@@ -52,5 +59,6 @@ public class UserEntity extends Auditable {
   private String passwordHash;
 
   @OneToMany(mappedBy = "user")
+  @Builder.Default
   private List<AddressEntity> addresses = new ArrayList<>();
 }

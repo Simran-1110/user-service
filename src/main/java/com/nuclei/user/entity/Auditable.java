@@ -24,5 +24,5 @@ public abstract class Auditable {
 
   @Column(name = "status", nullable = false)
   @ColumnDefault("true")
-  private boolean status = true; // true = active, false = soft-deleted
+  private boolean status = true;
 }

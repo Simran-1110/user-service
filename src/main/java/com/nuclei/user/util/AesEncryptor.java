@@ -11,7 +11,6 @@ import javax.crypto.spec.SecretKeySpec;
 
 public final class AesEncryptor {
 
-  // Load secret from env (base64-encoded). Fallback is for dev only.
   private static final byte[] SECRET = resolveSecret();
 
   private AesEncryptor() {}
@@ -22,15 +21,14 @@ public final class AesEncryptor {
       try {
         return Base64.getDecoder().decode(fromEnv);
       } catch (IllegalArgumentException ignore) {
-        // fall through
       }
     }
-    // Dev fallback
+
     return AesConstants.DEV_FALLBACK_SECRET.getBytes(StandardCharsets.UTF_8);
   }
 
   private static SecretKeySpec secretKey() {
-    byte[] key = new byte[16]; // 128-bit key
+    final byte[] key = new byte[16]; // 128-bit key
     System.arraycopy(SECRET, 0, key, 0, Math.min(SECRET.length, 16));
     return new SecretKeySpec(key, AesConstants.AES_ALGO);
   }

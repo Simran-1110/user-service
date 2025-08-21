@@ -1,7 +1,5 @@
 package com.nuclei.user.service.impl;
 
-import static com.nuclei.user.util.IdUtil.parseId;
-
 import com.nuclei.user.entity.UserEntity;
 import com.nuclei.user.entity.AddressEntity;
 import com.nuclei.user.exception.NotFoundException;
@@ -50,7 +48,7 @@ public class UserServiceImpl implements IUserService {
     CreateUserValidator.validate(request);
     // Ensure unique email
     final String email = request.getEmail();
-    userRepository.findByEmail(email)
+    userRepository.findByEmailHash(com.nuclei.user.util.HashUtil.sha256Hex(email))
         .ifPresent(existing -> {
           throw new IllegalArgumentException("Email already exists: " + email);
         });
@@ -77,10 +75,9 @@ public class UserServiceImpl implements IUserService {
   @Override
   @Transactional(readOnly = true)
   public User getUserById(final String id) {
-    final Long pk = parseId(id);
-    final UserEntity entity = userRepository.findByIdAndStatusTrue(pk)
+    final UserEntity entity = userRepository.findByEmailHashAndStatusTrue(com.nuclei.user.util.HashUtil.sha256Hex(id))
         .orElseThrow(
-            () -> new NotFoundException("User not found or has been deleted with id: " + id)
+            () -> new NotFoundException("User not found or has been deleted with email_id: " + id)
         );
     return enrichWithAddresses(mapper.toProto(entity), entity);
   }
@@ -90,16 +87,28 @@ public class UserServiceImpl implements IUserService {
   public User updateUser(final UpdateUserRequest request) {
 
     UpdateUserValidator.validate(request);
-    final Long pk = parseId(request.getId());
-    final UserEntity existing = userRepository.findById(pk)
-        .orElseThrow(() -> new NotFoundException("User not found with id: " + request.getId()));
+    final String emailId = request.getEmailId();
+    final UserEntity existing = userRepository.findByEmailHashAndStatusTrue(com.nuclei.user.util.HashUtil.sha256Hex(emailId))
+        .orElseThrow(
+            () -> new NotFoundException("User not found or has been deleted with email_id: " + emailId)
+        );
 
     // Update only fields from proto
-    if (request.hasFullName()) existing.setFullName(request.getFullName());
-    if (request.hasEmail()) existing.setEmail(request.getEmail());
-    if (request.hasPhone()) existing.setPhone(request.getPhone());
-    if (request.hasGender()) existing.setGender(request.getGender().name());
-    if (request.hasRole()) existing.setRole(request.getRole().name());
+    if (request.hasFullName()) {
+      existing.setFullName(request.getFullName());
+    }
+    if (request.hasEmail()) {
+      existing.setEmail(request.getEmail());
+    }
+    if (request.hasPhone()) {
+      existing.setPhone(request.getPhone());
+    }
+    if (request.hasGender()) {
+      existing.setGender(request.getGender().name());
+    }
+    if (request.hasRole()) {
+      existing.setRole(request.getRole().name());
+    }
     if (request.hasPassword()) {
       existing.setPasswordHash(PasswordHashUtil.hashPassword(request.getPassword()));
     }
@@ -110,10 +119,11 @@ public class UserServiceImpl implements IUserService {
 
   @Override
   @Transactional
-  public boolean deleteUser(final String id) {
-    final Long pk = parseId(id);
-    final UserEntity user = userRepository.findById(pk)
-        .orElseThrow(() -> new NotFoundException("User not found with id " + id));
+  public boolean deleteUser(final String email) {
+    final UserEntity user = userRepository.findByEmailHashAndStatusTrue(com.nuclei.user.util.HashUtil.sha256Hex(email))
+        .orElseThrow(
+            () -> new NotFoundException("User not found or has been deleted with email_id: " + email)
+        );
 
     user.setStatus(Boolean.FALSE); // mark as deleted
     userRepository.save(user);
@@ -123,7 +133,7 @@ public class UserServiceImpl implements IUserService {
   @Override
   @Transactional(readOnly = true)
   public Page<User> listUsers(final int page, final int pageSize, final String roleFilter, final String accessToken) {
-    if (!JwtUtil.isAdminOrSuperAdmin(accessToken)) {
+    if (JwtUtil.isAdminOrSuperAdmin(accessToken)) {
       throw new IllegalArgumentException("Forbidden");
     }
     final Pageable pageable = org.springframework.data.domain.PageRequest.of(Math.max(page, 1) - 1, pageSize > 0 ? pageSize : Integer.MAX_VALUE);
@@ -138,10 +148,11 @@ public class UserServiceImpl implements IUserService {
 
   @Override
   @Transactional
-  public Address addAddressToUser(final String userId, final Address address) {
-    final Long pk = parseId(userId);
-    final UserEntity user = userRepository.findById(pk)
-        .orElseThrow(() -> new NotFoundException("User not found with id: " + userId));
+  public Address addAddressToUser(final String email, final Address address) {
+    final UserEntity user = userRepository.findByEmailHashAndStatusTrue(com.nuclei.user.util.HashUtil.sha256Hex(email))
+        .orElseThrow(
+            () -> new NotFoundException("User not found or has been deleted with email_id: " + email)
+        );
     final AddressEntity entity = mapper.toEntity(address);
     entity.setUser(user);
     final AddressEntity saved = addressRepository.save(entity);
@@ -150,13 +161,14 @@ public class UserServiceImpl implements IUserService {
 
   @Override
   @Transactional(readOnly = true)
-  public java.util.List<Address> listAddressesByUser(final String userId) {
-    final Long pk = parseId(userId);
-    final UserEntity user = userRepository.findById(pk)
-        .orElseThrow(() -> new NotFoundException("User not found with id: " + userId));
+  public java.util.List<Address> listAddressesByUser(final String email) {
+    final UserEntity user = userRepository.findByEmailHashAndStatusTrue(com.nuclei.user.util.HashUtil.sha256Hex(email))
+        .orElseThrow(
+            () -> new NotFoundException("User not found or has been deleted with email_id: " + email)
+        );
     final java.util.List<AddressEntity> entities = addressRepository.findByUserAndStatusTrue(user);
     final java.util.List<Address> result = new java.util.ArrayList<>();
-    for (AddressEntity e : entities) {
+    for (final AddressEntity e : entities) {
       result.add(mapper.toProto(e));
     }
     return result;
@@ -166,7 +178,7 @@ public class UserServiceImpl implements IUserService {
   @Transactional(readOnly = true)
   public LoginResponse login(final LoginRequest request) {
     LoginRequestValidator.validate(request);
-    final UserEntity user = userRepository.findByEmail(request.getEmail())
+    final UserEntity user = userRepository.findByEmailHash(com.nuclei.user.util.HashUtil.sha256Hex(request.getEmail()))
         .orElseThrow(() -> new NotFoundException("Invalid credentials"));
     if (!PasswordHashUtil.matches(request.getPassword(), user.getPasswordHash())) {
       throw new NotFoundException("Invalid credentials");
@@ -181,7 +193,7 @@ public class UserServiceImpl implements IUserService {
       return userProto;
     }
     final User.Builder builder = userProto.toBuilder();
-    for (AddressEntity ae : addrEntities) {
+    for (final AddressEntity ae : addrEntities) {
       builder.addAddresses(mapper.toProto(ae));
     }
     return builder.build();

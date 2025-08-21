@@ -34,8 +34,5 @@ public final class CreateUserValidator {
         !request.getPassword().matches("^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[@$!%*?&])[A-Za-z\\d@$!%*?&]{8,}$")) {
       throw new IllegalArgumentException("Password must be 8+ chars with upper, lower, digit, and special char");
     }
-
-
-
   }
 }

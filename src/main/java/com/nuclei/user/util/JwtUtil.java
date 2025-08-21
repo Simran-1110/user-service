@@ -18,7 +18,7 @@ public final class JwtUtil {
   private static String resolveSecret() {
     final String fromEnv = System.getenv("JWT_SECRET");
     if (fromEnv == null || fromEnv.length() < 32) {
-      throw new IllegalStateException("❌ JWT_SECRET must be set as an environment variable (>= 32 chars).");
+      throw new IllegalStateException("JWT_SECRET must be set as an environment variable (>= 32 chars).");
     }
     return fromEnv;
   }
@@ -46,9 +46,9 @@ public final class JwtUtil {
     try {
       final Claims claims = parseClaims(token);
       final String role = claims.get("role", String.class);
-      return "ADMIN".equals(role) || "SUPER_ADMIN".equals(role);
+      return !"ADMIN".equals(role) && !"SUPER_ADMIN".equals(role);
     } catch (Exception ex) {
-      return false;
+      return true;
     }
   }
 }

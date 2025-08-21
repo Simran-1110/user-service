@@ -19,5 +19,3 @@ public final class PasswordHashUtil {
     return ENCODER.matches(rawPassword, hashed);
   }
 }
-
-
