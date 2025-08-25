@@ -7,7 +7,7 @@ import javax.persistence.Converter;
 public class AesStringAttributeConverter implements AttributeConverter<String, String> {
 
   @Override
-  public String convertToDatabaseColumn(String attribute) {
+  public String convertToDatabaseColumn(final String attribute) {
     if (attribute == null || attribute.isEmpty()) {
       return attribute;
     }
@@ -15,7 +15,7 @@ public class AesStringAttributeConverter implements AttributeConverter<String, S
   }
 
   @Override
-  public String convertToEntityAttribute(String dbData) {
+  public String convertToEntityAttribute(final String dbData) {
     if (dbData == null || dbData.isEmpty()) {
       return dbData;
     }

@@ -18,24 +18,23 @@ public interface UserProtoMapper {
   /**
    * Map proto User -> UserEntity.
    * - id ignored (DB-generated)
+   * - userId ignored (auto-generated)
    * - createdAt/updatedAt ignored on input (managed server-side)
    * - enums -> stored as String (enum.name())
    */
   @Mapping(target = "id", ignore = true)
   @Mapping(source = "gender", target = "gender", qualifiedByName = "genderEnumToString")
+  @Mapping(target = "userId", ignore = true)
   @Mapping(source = "role", target = "role", qualifiedByName = "roleEnumToString")
   @Mapping(target = "addresses", ignore = true)
   UserEntity toEntity(User proto);
 
   /**
    * Map UserEntity -> proto User.
-   * - id converted to String
+   * - userId mapped directly
    * - enum Strings -> proto enums (fallback to DUMMY_*)
    */
-  @Mapping(
-      target = "id",
-      expression = "java(entity.getId() == null ? \"\" : String.valueOf(entity.getId()))"
-  )
+  @Mapping(source = "userId", target = "userId")
   @Mapping(source = "gender", target = "gender", qualifiedByName = "stringToGenderEnum")
   @Mapping(source = "role", target = "role", qualifiedByName = "stringToRoleEnum")
   @Mapping(source = "phone", target = "phone", qualifiedByName = "decryptStringSafe")

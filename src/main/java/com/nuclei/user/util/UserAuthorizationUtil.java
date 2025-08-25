@@ -18,7 +18,7 @@ public class UserAuthorizationUtil {
    * @param targetUser The user being accessed
    * @throws StatusRuntimeException if unauthorized
    */
-  public void authorize(User targetUser) {
+  public void authorize(final User targetUser) {
     final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
     log.info("authorize: auth={}", auth);
     if (auth == null) {
@@ -27,9 +27,9 @@ public class UserAuthorizationUtil {
           .asRuntimeException();
     }
 
-    boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
+    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
 
-    if (!allowed && !targetUser.getEmail().equalsIgnoreCase(auth.getSubjectEmail())) {
+    if (!allowed && !targetUser.getUserId().equals(auth.getUserId())) {
       throw Status.PERMISSION_DENIED
           .withDescription("Forbidden")
           .asRuntimeException();

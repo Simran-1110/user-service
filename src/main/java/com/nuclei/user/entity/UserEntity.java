@@ -19,10 +19,15 @@ import javax.persistence.Convert;
 import com.nuclei.user.util.AesStringAttributeConverter;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.UUID;
+import javax.persistence.PrePersist;
 
 
 @Entity
-@Table(name = "users", uniqueConstraints = @UniqueConstraint(columnNames = {"email_hash"}))
+@Table(name = "users", uniqueConstraints = {
+    @UniqueConstraint(columnNames = {"email_hash"}),
+    @UniqueConstraint(columnNames = {"user_id"})
+})
 @Getter
 @Setter
 @NoArgsConstructor
@@ -34,6 +39,9 @@ public class UserEntity extends Auditable {
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
   private Long id;
+
+  @Column(name = "user_id", nullable = false, unique = true, length = 32)
+  private String userId;
 
   @Column(name = "full_name", nullable = false, length = 200)
   private String fullName;
@@ -61,4 +69,12 @@ public class UserEntity extends Auditable {
   @OneToMany(mappedBy = "user")
   @Builder.Default
   private List<AddressEntity> addresses = new ArrayList<>();
+
+  @PrePersist
+  protected void onCreate() {
+    if (userId == null) {
+      userId = UUID.randomUUID().toString().replace("-", "");
+    }
+  }
+
 }

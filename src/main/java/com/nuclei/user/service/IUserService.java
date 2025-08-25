@@ -12,17 +12,17 @@ public interface IUserService {
 
   User createUser(CreateUserRequest request);
 
-  User getUserById(String email);
+  User getUserById(String userId);
 
   User updateUser(UpdateUserRequest request);
 
-  boolean deleteUser(String email);
+  boolean deleteUser(String userId);
 
-  Page<User> listUsers(int page, int pageSize, String roleFilter, String accessToken);
+  Page<User> listUsers(int page, int pageSize, String roleFilter);
 
-  Address addAddressToUser(String email, Address address);
+  Address addAddressToUser(String userId, Address address);
 
-  java.util.List<Address> listAddressesByUser(String email);
+  java.util.List<Address> listAddressesByUser(String userId);
 
   LoginResponse login(LoginRequest request);
 }

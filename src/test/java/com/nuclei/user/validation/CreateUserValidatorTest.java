@@ -4,9 +4,12 @@ import com.nuclei.user.v1.messages.CreateUserRequest;
 import com.nuclei.user.v1.messages.Gender;
 import com.nuclei.user.v1.messages.UserRole;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@ExtendWith(MockitoExtension.class)
 class CreateUserValidatorTest {
 
   @Test

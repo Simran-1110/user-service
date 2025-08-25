@@ -22,6 +22,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.nuclei.user.util.PasswordHashUtil;
 import com.nuclei.user.util.JwtUtil;
+import com.nuclei.user.grpc.AuthServerInterceptor;
+import com.nuclei.user.grpc.AuthContext;
 
 
 @Service
@@ -74,12 +76,28 @@ public class UserServiceImpl implements IUserService {
 
   @Override
   @Transactional(readOnly = true)
-  public User getUserById(final String id) {
-    final UserEntity entity = userRepository.findByEmailHashAndStatusTrue(com.nuclei.user.util.HashUtil.sha256Hex(id))
+  public User getUserById(final String userId) {
+    if (userId == null) {
+      throw new IllegalArgumentException("userId cannot be null");
+    }
+    
+    // Get auth context from interceptor
+    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+    if (auth == null) {
+      throw new IllegalArgumentException("Missing/invalid token");
+    }
+    
+    // Authorization: only same user or admin/super_admin can access
+    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
+    if (!allowed && !userId.equals(auth.getUserId())) {
+      throw new IllegalArgumentException("Forbidden");
+    }
+
+    final UserEntity user = userRepository.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
-            () -> new NotFoundException("User not found or has been deleted with email_id: " + id)
+            () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
         );
-    return enrichWithAddresses(mapper.toProto(entity), entity);
+    return enrichWithAddresses(mapper.toProto(user), user);
   }
 
   @Override
@@ -87,13 +105,24 @@ public class UserServiceImpl implements IUserService {
   public User updateUser(final UpdateUserRequest request) {
 
     UpdateUserValidator.validate(request);
-    final String emailId = request.getEmailId();
-    final UserEntity existing = userRepository.findByEmailHashAndStatusTrue(com.nuclei.user.util.HashUtil.sha256Hex(emailId))
+    final String userId = request.getUserId();
+    final UserEntity existing = userRepository.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
-            () -> new NotFoundException("User not found or has been deleted with email_id: " + emailId)
+            () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
         );
 
-    // Update only fields from proto
+    // Authorization check: only same user or admin/super_admin can update
+    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+    if (auth == null) {
+      throw new IllegalArgumentException("Missing/invalid token");
+    }
+
+    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
+    if (!allowed && !userId.equals(auth.getUserId())) {
+      throw new IllegalArgumentException("Forbidden");
+    }
+
+    // Update fields if provided
     if (request.hasFullName()) {
       existing.setFullName(request.getFullName());
     }
@@ -119,12 +148,27 @@ public class UserServiceImpl implements IUserService {
 
   @Override
   @Transactional
-  public boolean deleteUser(final String email) {
-    final UserEntity user = userRepository.findByEmailHashAndStatusTrue(com.nuclei.user.util.HashUtil.sha256Hex(email))
-        .orElseThrow(
-            () -> new NotFoundException("User not found or has been deleted with email_id: " + email)
-        );
+  public boolean deleteUser(final String userId) {
+    if (userId == null) {
+      throw new IllegalArgumentException("userId cannot be null");
+    }
+    
+    // Get auth context from interceptor
+    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+    if (auth == null) {
+      throw new IllegalArgumentException("Missing/invalid token");
+    }
+    
+    // Authorization: only same user or admin/super_admin can delete
+    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
+    if (!allowed && !userId.equals(auth.getUserId())) {
+      throw new IllegalArgumentException("Forbidden");
+    }
 
+    final UserEntity user = userRepository.findByUserIdAndStatusTrue(userId)
+        .orElseThrow(
+            () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
+        );
     user.setStatus(Boolean.FALSE); // mark as deleted
     userRepository.save(user);
     return true;
@@ -132,26 +176,59 @@ public class UserServiceImpl implements IUserService {
 
   @Override
   @Transactional(readOnly = true)
-  public Page<User> listUsers(final int page, final int pageSize, final String roleFilter, final String accessToken) {
-    if (JwtUtil.isAdminOrSuperAdmin(accessToken)) {
+  public Page<User> listUsers(final int page, final int pageSize, final String roleFilter) {
+    // Get auth context from interceptor
+    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+    if (auth == null) {
+      throw new IllegalArgumentException("Missing/invalid token");
+    }
+
+    // Authorization: only ADMIN or SUPER_ADMIN can list users
+    if (!JwtUtil.isAdminOrSuperAdminRole(auth.getRole())) {
       throw new IllegalArgumentException("Forbidden");
     }
-    final Pageable pageable = org.springframework.data.domain.PageRequest.of(Math.max(page, 1) - 1, pageSize > 0 ? pageSize : Integer.MAX_VALUE);
-    Page<UserEntity> pageRes;
-    if (roleFilter == null || roleFilter.isEmpty()) {
-      pageRes = userRepository.findByStatusTrue(pageable);
+
+    final Pageable pageable = org.springframework.data.domain.PageRequest.of(
+        Math.max(page - 1, 0),
+        pageSize > 0 ? pageSize : Integer.MAX_VALUE
+    );
+
+    final Page<UserEntity> pageEntities;
+    if (roleFilter != null && !roleFilter.isEmpty()) {
+      pageEntities = userRepository.findByRoleAndStatusTrue(roleFilter, pageable);
     } else {
-      pageRes = userRepository.findByRoleAndStatusTrue(roleFilter, pageable);
+      pageEntities = userRepository.findByStatusTrue(pageable);
     }
-    return pageRes.map(entity -> enrichWithAddresses(mapper.toProto(entity), entity));
+
+    final java.util.List<User> result = new java.util.ArrayList<>();
+    for (final UserEntity e : pageEntities.getContent()) {
+      result.add(mapper.toProto(e));
+    }
+    return new org.springframework.data.domain.PageImpl<>(result, pageable, pageEntities.getTotalElements());
   }
 
   @Override
   @Transactional
-  public Address addAddressToUser(final String email, final Address address) {
-    final UserEntity user = userRepository.findByEmailHashAndStatusTrue(com.nuclei.user.util.HashUtil.sha256Hex(email))
+  public Address addAddressToUser(final String userId, final Address address) {
+    if (userId == null) {
+      throw new IllegalArgumentException("userId cannot be null");
+    }
+    
+    // Get auth context from interceptor
+    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+    if (auth == null) {
+      throw new IllegalArgumentException("Missing/invalid token");
+    }
+    
+    // Authorization: only same user or admin/super_admin can add addresses
+    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
+    if (!allowed && !userId.equals(auth.getUserId())) {
+      throw new IllegalArgumentException("Forbidden");
+    }
+
+    final UserEntity user = userRepository.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
-            () -> new NotFoundException("User not found or has been deleted with email_id: " + email)
+            () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
         );
     final AddressEntity entity = mapper.toEntity(address);
     entity.setUser(user);
@@ -161,10 +238,26 @@ public class UserServiceImpl implements IUserService {
 
   @Override
   @Transactional(readOnly = true)
-  public java.util.List<Address> listAddressesByUser(final String email) {
-    final UserEntity user = userRepository.findByEmailHashAndStatusTrue(com.nuclei.user.util.HashUtil.sha256Hex(email))
+  public java.util.List<Address> listAddressesByUser(final String userId) {
+    if (userId == null) {
+      throw new IllegalArgumentException("userId cannot be null");
+    }
+    
+    // Get auth context from interceptor
+    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+    if (auth == null) {
+      throw new IllegalArgumentException("Missing/invalid token");
+    }
+    
+    // Authorization: only same user or admin/super_admin can list addresses
+    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
+    if (!allowed && !userId.equals(auth.getUserId())) {
+      throw new IllegalArgumentException("Forbidden");
+    }
+
+    final UserEntity user = userRepository.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
-            () -> new NotFoundException("User not found or has been deleted with email_id: " + email)
+            () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
         );
     final java.util.List<AddressEntity> entities = addressRepository.findByUserAndStatusTrue(user);
     final java.util.List<Address> result = new java.util.ArrayList<>();
@@ -183,8 +276,11 @@ public class UserServiceImpl implements IUserService {
     if (!PasswordHashUtil.matches(request.getPassword(), user.getPasswordHash())) {
       throw new NotFoundException("Invalid credentials");
     }
-    final String token = JwtUtil.generateToken(user.getEmail(), user.getRole());
-    return LoginResponse.newBuilder().setAccessToken(token).build();
+    final String token = JwtUtil.generateToken(user.getEmail(), user.getRole(), user.getUserId());
+    return LoginResponse.newBuilder()
+        .setAccessToken(token)
+        .setUserId(user.getUserId())
+        .build();
   }
 
   private User enrichWithAddresses(final User userProto, final UserEntity entity) {

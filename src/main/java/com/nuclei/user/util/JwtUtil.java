@@ -23,11 +23,12 @@ public final class JwtUtil {
     return fromEnv;
   }
 
-  public static String generateToken(final String email, final String role) {
+  public static String generateToken(final String email, final String role, final String userId) {
     final Instant now = Instant.now();
     return Jwts.builder()
         .setSubject(email)
         .claim("role", role)
+        .claim("userId", userId)
         .setIssuedAt(Date.from(now))
         .setExpiration(Date.from(now.plusSeconds(3600)))
         .signWith(KEY, SignatureAlgorithm.HS256)
@@ -46,9 +47,13 @@ public final class JwtUtil {
     try {
       final Claims claims = parseClaims(token);
       final String role = claims.get("role", String.class);
-      return !"ADMIN".equals(role) && !"SUPER_ADMIN".equals(role);
+      return "ADMIN".equals(role) || "SUPER_ADMIN".equals(role);
     } catch (Exception ex) {
-      return true;
+      return false;
     }
+  }
+
+  public static boolean isAdminOrSuperAdminRole(final String role) {
+    return "ADMIN".equals(role) || "SUPER_ADMIN".equals(role);
   }
 }

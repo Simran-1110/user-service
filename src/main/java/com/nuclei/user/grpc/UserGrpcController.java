@@ -2,28 +2,26 @@ package com.nuclei.user.grpc;
 
 import com.nuclei.user.exception.NotFoundException;
 import com.nuclei.user.service.IUserService;
-import com.nuclei.user.util.UserAuthorizationUtil;
+
 import com.nuclei.user.v1.messages.*;
 import com.nuclei.user.v1.services.UserServiceGrpc;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
 import net.devh.boot.grpc.server.service.GrpcService;
+import com.nuclei.user.util.JwtUtil;
 
 @Slf4j
 @GrpcService
 public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
 
   private final IUserService IUserService;
-  private final UserAuthorizationUtil authorizationUtil;
 
   public UserGrpcController(
-      final IUserService IUserService,
-      final UserAuthorizationUtil authorizationUtil
+      final IUserService IUserService
   ) {
 
     this.IUserService = IUserService;
-    this.authorizationUtil = authorizationUtil;
   }
 
   @Override
@@ -53,9 +51,8 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
   ) {
     try {
 
-      final User user = IUserService.getUserById(request.getEmail());
+      final User user = IUserService.getUserById(request.getUserId());
       log.info("getUserById: {}", user);
-      authorizationUtil.authorize(user);
       responseObserver.onNext(GetUserByIdResponse.newBuilder().setUser(user).build());
       responseObserver.onCompleted();
     } catch (NotFoundException nfe) {
@@ -75,6 +72,20 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<UpdateUserResponse> responseObserver
   ) {
     try {
+      // Get auth context from interceptor
+      final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+      if (auth == null) {
+        responseObserver.onError(Status.UNAUTHENTICATED.withDescription("Missing/invalid token").asRuntimeException());
+        return;
+      }
+
+      // Authorization: only same user or admin/super_admin
+      final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
+      if (!allowed && !request.getUserId().equals(auth.getUserId())) {
+        responseObserver.onError(Status.PERMISSION_DENIED.withDescription("Forbidden").asRuntimeException());
+        return;
+      }
+
       final User updated = IUserService.updateUser(request);
 
       responseObserver.onNext(UpdateUserResponse.newBuilder().setUser(updated).build());
@@ -86,7 +97,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       );
     } catch (Exception ex) {
       responseObserver.onError(
-          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).withCause(ex).asRuntimeException()
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).asRuntimeException()
       );
     }
   }
@@ -98,7 +109,21 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<DeleteUserResponse> responseObserver
   ) {
     try {
-      final boolean ok = IUserService.deleteUser(request.getEmail());
+      // Get auth context from interceptor
+      final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+      if (auth == null) {
+        responseObserver.onError(Status.UNAUTHENTICATED.withDescription("Missing/invalid token").asRuntimeException());
+        return;
+      }
+
+      // Authorization: only same user or admin/super_admin
+      final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
+      if (!allowed && !request.getUserId().equals(auth.getUserId())) {
+        responseObserver.onError(Status.PERMISSION_DENIED.withDescription("Forbidden").asRuntimeException());
+        return;
+      }
+
+      final boolean ok = IUserService.deleteUser(request.getUserId());
       responseObserver.onNext(
           DeleteUserResponse.newBuilder()
               .setSuccess(ok)
@@ -124,16 +149,23 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<ListUsersResponse> responseObserver
   ) {
     try {
+      // Get auth context from interceptor
+      final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+      if (auth == null) {
+        responseObserver.onError(Status.UNAUTHENTICATED.withDescription("Missing/invalid token").asRuntimeException());
+        return;
+      }
+
       // Authorization: only ADMIN or SUPER_ADMIN
-      if (com.nuclei.user.util.JwtUtil.isAdminOrSuperAdmin(request.getAccessToken())) {
+      if (!JwtUtil.isAdminOrSuperAdminRole(auth.getRole())) {
         responseObserver.onError(Status.PERMISSION_DENIED.withDescription("Forbidden").asRuntimeException());
         return;
       }
+
       final var pageResult = IUserService.listUsers(
           request.getPage(),
           request.getPageSize(),
-          request.getRoleFilter() != UserRole.DUMMY_USER_ROLE ? request.getRoleFilter().name() : null,
-          request.getAccessToken()
+          request.getRoleFilter() != UserRole.DUMMY_USER_ROLE ? request.getRoleFilter().name() : null
       );
 
       responseObserver.onNext(
@@ -148,7 +180,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
 
     } catch (Exception ex) {
       responseObserver.onError(
-          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).withCause(ex).asRuntimeException()
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).asRuntimeException()
       );
     }
   }
@@ -159,7 +191,21 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<AddAddressToUserResponse> responseObserver
   ) {
     try {
-      final var result = IUserService.addAddressToUser(request.getEmail(), request.getAddress());
+      // Get auth context from interceptor
+      final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+      if (auth == null) {
+        responseObserver.onError(Status.UNAUTHENTICATED.withDescription("Missing/invalid token").asRuntimeException());
+        return;
+      }
+
+      // Authorization: only same user or admin/super_admin
+      final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
+      if (!allowed && !request.getUserId().equals(auth.getUserId())) {
+        responseObserver.onError(Status.PERMISSION_DENIED.withDescription("Forbidden").asRuntimeException());
+        return;
+      }
+
+      final var result = IUserService.addAddressToUser(request.getUserId(), request.getAddress());
       responseObserver.onNext(AddAddressToUserResponse.newBuilder().setAddress(result).build());
       responseObserver.onCompleted();
     } catch (NotFoundException nfe) {
@@ -168,7 +214,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       );
     } catch (Exception ex) {
       responseObserver.onError(
-          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).withCause(ex).asRuntimeException()
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).asRuntimeException()
       );
     }
   }
@@ -179,7 +225,21 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       final StreamObserver<ListAddressesByUserResponse> responseObserver
   ) {
     try {
-      final var list = IUserService.listAddressesByUser(request.getEmail());
+      // Get auth context from interceptor
+      final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
+      if (auth == null) {
+        responseObserver.onError(Status.UNAUTHENTICATED.withDescription("Missing/invalid token").asRuntimeException());
+        return;
+      }
+
+      // Authorization: only same user or admin/super_admin
+      final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
+      if (!allowed && !request.getUserId().equals(auth.getUserId())) {
+        responseObserver.onError(Status.PERMISSION_DENIED.withDescription("Forbidden").asRuntimeException());
+        return;
+      }
+
+      final var list = IUserService.listAddressesByUser(request.getUserId());
       responseObserver.onNext(
           ListAddressesByUserResponse.newBuilder().addAllAddresses(list).build()
       );
@@ -190,7 +250,7 @@ public class UserGrpcController extends UserServiceGrpc.UserServiceImplBase {
       );
     } catch (Exception ex) {
       responseObserver.onError(
-          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).withCause(ex).asRuntimeException()
+          Status.INTERNAL.withDescription("Internal error" + ex.getMessage()).asRuntimeException()
       );
     }
   }

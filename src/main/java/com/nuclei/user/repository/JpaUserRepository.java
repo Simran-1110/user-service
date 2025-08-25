@@ -11,6 +11,10 @@ public interface JpaUserRepository extends JpaRepository<UserEntity, Long> {
 
   Optional<UserEntity> findByEmailHash(String emailHash);
 
+  Optional<UserEntity> findByUserId(String userId);
+
+  Optional<UserEntity> findByUserIdAndStatusTrue(String userId);
+
   Page<UserEntity> findByRoleAndStatusTrue(String role, Pageable pageable);
 
   Page<UserEntity> findByStatusTrue(Pageable pageable);
@@ -18,5 +22,4 @@ public interface JpaUserRepository extends JpaRepository<UserEntity, Long> {
   Optional<UserEntity> findByIdAndStatusTrue(Long id);
 
   Optional<UserEntity> findByEmailHashAndStatusTrue(String email);
-
 }
