@@ -42,11 +42,46 @@ public interface UserProtoMapper {
   @Mapping(target = "addressesList", ignore = true)
   User toProto(UserEntity entity);
 
-  // Address mappings with decryption for protected fields
-  @Mapping(source = "streetLine1", target = "streetLine1", qualifiedByName = "decryptStringSafe")
-  @Mapping(source = "streetLine2", target = "streetLine2", qualifiedByName = "decryptStringSafe")
-  @Mapping(source = "postalCode", target = "postalCode", qualifiedByName = "decryptStringSafe")
-  Address toProto(AddressEntity entity);
+  // Address mappings with decryption for protected fields - using custom safe method instead
+  // @Mapping(source = "streetLine1", target = "streetLine1", qualifiedByName = "decryptStringSafe")
+  // @Mapping(source = "streetLine2", target = "streetLine2", qualifiedByName = "decryptStringSafe")
+  // @Mapping(source = "postalCode", target = "postalCode", qualifiedByName = "decryptStringSafe")
+  // Address toProto(AddressEntity entity);
+
+  // Delegate to safe method to avoid null pointer issues
+  default Address toProto(AddressEntity entity) {
+    return toProtoSafe(entity);
+  }
+
+  // Custom method to handle Address toProto with null safety
+  default Address toProtoSafe(AddressEntity entity) {
+    if (entity == null) {
+      return null;
+    }
+    
+    Address.Builder builder = Address.newBuilder();
+    
+    if (entity.getStreetLine1() != null) {
+      builder.setStreetLine1(decryptStringSafe(entity.getStreetLine1()));
+    }
+    if (entity.getStreetLine2() != null) {
+      builder.setStreetLine2(decryptStringSafe(entity.getStreetLine2()));
+    }
+    if (entity.getCity() != null) {
+      builder.setCity(entity.getCity());
+    }
+    if (entity.getState() != null) {
+      builder.setState(entity.getState());
+    }
+    if (entity.getPostalCode() != null) {
+      builder.setPostalCode(decryptStringSafe(entity.getPostalCode()));
+    }
+    if (entity.getCountry() != null) {
+      builder.setCountry(entity.getCountry());
+    }
+    
+    return builder.build();
+  }
 
   // For entity, fields will be encrypted by listener on persist/update
   AddressEntity toEntity(Address address);

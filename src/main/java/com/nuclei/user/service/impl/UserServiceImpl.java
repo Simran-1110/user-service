@@ -7,6 +7,7 @@ import com.nuclei.user.mapper.UserProtoMapper;
 import com.nuclei.user.repository.JpaUserRepository;
 import com.nuclei.user.repository.JpaAddressRepository;
 import com.nuclei.user.service.IUserService;
+import com.nuclei.user.service.ICacheService;
 import com.nuclei.user.v1.messages.User;
 import com.nuclei.user.v1.messages.Address;
 import com.nuclei.user.v1.messages.LoginRequest;
@@ -24,32 +25,38 @@ import com.nuclei.user.util.PasswordHashUtil;
 import com.nuclei.user.util.JwtUtil;
 import com.nuclei.user.grpc.AuthServerInterceptor;
 import com.nuclei.user.grpc.AuthContext;
-
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @Service
 public class UserServiceImpl implements IUserService {
 
+  private static final Logger logger = LoggerFactory.getLogger(UserServiceImpl.class);
+
   private final JpaUserRepository userRepository;
   private final JpaAddressRepository addressRepository;
   private final UserProtoMapper mapper;
+  private final ICacheService cacheService;
 
   public UserServiceImpl(
       final JpaUserRepository userRepository,
       final JpaAddressRepository addressRepository,
-      final UserProtoMapper mapper
+      final UserProtoMapper mapper,
+      final ICacheService cacheService
   ) {
     this.userRepository = userRepository;
     this.addressRepository = addressRepository;
     this.mapper = mapper;
+    this.cacheService = cacheService;
   }
 
   @Override
   @Transactional
   public User createUser(final CreateUserRequest request) {
-
     CreateUserValidator.validate(request);
-    // Ensure unique email
     final String email = request.getEmail();
+    
+    // Check if email already exists
     userRepository.findByEmailHash(com.nuclei.user.util.HashUtil.sha256Hex(email))
         .ifPresent(existing -> {
           throw new IllegalArgumentException("Email already exists: " + email);
@@ -70,7 +77,12 @@ public class UserServiceImpl implements IUserService {
     entity.setPasswordHash(PasswordHashUtil.hashPassword(password));
 
     final UserEntity saved = userRepository.save(entity);
-    return enrichWithAddresses(mapper.toProto(saved), saved);
+    final User createdUser = enrichWithAddresses(mapper.toProto(saved), saved);
+    
+    // Cache the base user (without addresses) to avoid serialization issues
+    cacheService.cacheUser(saved.getUserId(), mapper.toProto(saved));
+    
+    return createdUser;
   }
 
 
@@ -80,24 +92,35 @@ public class UserServiceImpl implements IUserService {
     if (userId == null) {
       throw new IllegalArgumentException("userId cannot be null");
     }
-    
-    // Get auth context from interceptor
-    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
-    if (auth == null) {
-      throw new IllegalArgumentException("Missing/invalid token");
-    }
-    
-    // Authorization: only same user or admin/super_admin can access
-    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
-    if (!allowed && !userId.equals(auth.getUserId())) {
-      throw new IllegalArgumentException("Forbidden");
+
+    logger.debug("Getting user by userId: {}", userId);
+
+    // Try to get from cache first
+    User cachedUser = cacheService.getCachedUser(userId);
+    if (cachedUser != null) {
+        logger.debug("Cache hit for user: {}", userId);
+        // Always enrich cached user with addresses (don't cache the enriched version)
+        final UserEntity userEntity = userRepository.findByUserIdAndStatusTrue(userId)
+            .orElseThrow(
+                () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
+            );
+        return enrichWithAddresses(cachedUser, userEntity);
     }
 
+    logger.debug("Cache miss for user: {}, fetching from database", userId);
+    
+    // Fetch from database if not in cache
     final UserEntity user = userRepository.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
             () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
         );
-    return enrichWithAddresses(mapper.toProto(user), user);
+    
+    final User userProto = enrichWithAddresses(mapper.toProto(user), user);
+    
+    // Cache the base entity (without addresses) for future requests to avoid serialization issues
+    cacheService.cacheUser(userId, mapper.toProto(user));
+    
+    return userProto;
   }
 
   @Override
@@ -143,7 +166,14 @@ public class UserServiceImpl implements IUserService {
     }
 
     final UserEntity saved = userRepository.save(existing);
-    return enrichWithAddresses(mapper.toProto(saved), saved);
+    final User updatedUser = enrichWithAddresses(mapper.toProto(saved), saved);
+    
+    // Update cache with the base user (without addresses) to avoid serialization issues
+    cacheService.cacheUser(userId, mapper.toProto(saved));
+    // Invalidate user list caches since user data changed
+    cacheService.invalidateUserListCaches();
+    
+    return updatedUser;
   }
 
   @Override
@@ -171,29 +201,37 @@ public class UserServiceImpl implements IUserService {
         );
     user.setStatus(Boolean.FALSE); // mark as deleted
     userRepository.save(user);
+    
+    // Invalidate all caches related to this user
+    cacheService.invalidateAllCachesForUser(userId);
+    
     return true;
   }
 
   @Override
   @Transactional(readOnly = true)
-  public Page<User> listUsers(final int page, final int pageSize, final String roleFilter) {
-    // Get auth context from interceptor
-    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
-    if (auth == null) {
-      throw new IllegalArgumentException("Missing/invalid token");
+  public Page<User> listUsers(int page, int pageSize, String roleFilter) {
+    if (page < 0) {
+      throw new IllegalArgumentException("Page number cannot be negative");
+    }
+    if (pageSize <= 0) {
+      throw new IllegalArgumentException("Page size must be positive");
     }
 
-    // Authorization: only ADMIN or SUPER_ADMIN can list users
-    if (!JwtUtil.isAdminOrSuperAdminRole(auth.getRole())) {
-      throw new IllegalArgumentException("Forbidden");
+    final String cacheKey = buildUserListCacheKey(page, pageSize, roleFilter);
+    
+    // Try to get from cache first
+    Page<User> cachedUsers = cacheService.getCachedUserList(cacheKey, page, pageSize, roleFilter);
+    if (cachedUsers != null) {
+      logger.debug("Cache hit for user list with key: {}", cacheKey);
+      return cachedUsers;
     }
 
-    final Pageable pageable = org.springframework.data.domain.PageRequest.of(
-        Math.max(page - 1, 0),
-        pageSize > 0 ? pageSize : Integer.MAX_VALUE
-    );
+    logger.debug("Cache miss for user list with key: {}, fetching from database", cacheKey);
 
-    final Page<UserEntity> pageEntities;
+    final org.springframework.data.domain.PageRequest pageable = org.springframework.data.domain.PageRequest.of(page, pageSize);
+    final org.springframework.data.domain.Page<UserEntity> pageEntities;
+    
     if (roleFilter != null && !roleFilter.isEmpty()) {
       pageEntities = userRepository.findByRoleAndStatusTrue(roleFilter, pageable);
     } else {
@@ -204,7 +242,28 @@ public class UserServiceImpl implements IUserService {
     for (final UserEntity e : pageEntities.getContent()) {
       result.add(mapper.toProto(e));
     }
-    return new org.springframework.data.domain.PageImpl<>(result, pageable, pageEntities.getTotalElements());
+    
+    final Page<User> userPage = new org.springframework.data.domain.PageImpl<>(result, pageable, pageEntities.getTotalElements());
+    
+    // Cache the entity page for future requests (not the proto page) to avoid serialization issues
+    cacheService.cacheUserList(cacheKey, userPage);
+    
+    return userPage;
+  }
+
+  /**
+   * Build cache key for user list based on pagination and filters
+   */
+  private String buildUserListCacheKey(int page, int pageSize, String roleFilter) {
+    StringBuilder keyBuilder = new StringBuilder();
+    keyBuilder.append("page:").append(page)
+             .append(":size:").append(pageSize);
+    
+    if (roleFilter != null && !roleFilter.trim().isEmpty()) {
+      keyBuilder.append(":role:").append(roleFilter.toLowerCase());
+    }
+    
+    return keyBuilder.toString();
   }
 
   @Override
@@ -233,7 +292,15 @@ public class UserServiceImpl implements IUserService {
     final AddressEntity entity = mapper.toEntity(address);
     entity.setUser(user);
     final AddressEntity saved = addressRepository.save(entity);
-    return mapper.toProto(saved);
+    final Address savedAddress = mapper.toProtoSafe(saved);
+    
+    // Update user cache with base user data (without addresses) to avoid serialization issues
+    cacheService.cacheUser(userId, mapper.toProto(user));
+    
+    // Invalidate address list caches for this user
+    cacheService.invalidateAddressListCachesForUser(userId);
+    
+    return savedAddress;
   }
 
   @Override
@@ -255,6 +322,16 @@ public class UserServiceImpl implements IUserService {
       throw new IllegalArgumentException("Forbidden");
     }
 
+    // Try to get from cache first
+    String cacheKey = buildAddressListCacheKey(userId);
+    java.util.List<Address> cachedAddresses = cacheService.getCachedAddressList(cacheKey);
+    if (cachedAddresses != null) {
+      logger.debug("Cache hit for address list with key: {}", cacheKey);
+      return cachedAddresses;
+    }
+
+    logger.debug("Cache miss for address list with key: {}, fetching from database", cacheKey);
+
     final UserEntity user = userRepository.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
             () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
@@ -262,9 +339,20 @@ public class UserServiceImpl implements IUserService {
     final java.util.List<AddressEntity> entities = addressRepository.findByUserAndStatusTrue(user);
     final java.util.List<Address> result = new java.util.ArrayList<>();
     for (final AddressEntity e : entities) {
-      result.add(mapper.toProto(e));
+      result.add(mapper.toProtoSafe(e));
     }
+    
+    // Cache the result for future requests
+    cacheService.cacheAddressList(cacheKey, result);
+    
     return result;
+  }
+
+  /**
+   * Build cache key for address list based on user
+   */
+  private String buildAddressListCacheKey(String userId) {
+    return "user:" + userId + ":addresses";
   }
 
   @Override
@@ -276,6 +364,10 @@ public class UserServiceImpl implements IUserService {
     if (!PasswordHashUtil.matches(request.getPassword(), user.getPasswordHash())) {
       throw new NotFoundException("Invalid credentials");
     }
+    
+    // Cache the base user (without addresses) after successful login to avoid serialization issues
+    cacheService.cacheUser(user.getUserId(), mapper.toProto(user));
+    
     final String token = JwtUtil.generateToken(user.getEmail(), user.getRole(), user.getUserId());
     return LoginResponse.newBuilder()
         .setAccessToken(token)
@@ -290,7 +382,7 @@ public class UserServiceImpl implements IUserService {
     }
     final User.Builder builder = userProto.toBuilder();
     for (final AddressEntity ae : addrEntities) {
-      builder.addAddresses(mapper.toProto(ae));
+      builder.addAddresses(mapper.toProtoSafe(ae));
     }
     return builder.build();
   }

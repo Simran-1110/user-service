@@ -7,8 +7,6 @@ import com.nuclei.user.mapper.UserProtoMapper;
 import com.nuclei.user.repository.JpaAddressRepository;
 import com.nuclei.user.repository.JpaUserRepository;
 import com.nuclei.user.util.HashUtil;
-import com.nuclei.user.util.JwtUtil;
-import com.nuclei.user.util.PasswordHashUtil;
 import com.nuclei.user.v1.messages.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,7 +15,6 @@ import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 
 import java.util.Collections;
@@ -38,6 +35,7 @@ class UserServiceImplTest {
   @Mock private JpaUserRepository userRepository;
   @Mock private JpaAddressRepository addressRepository;
   @Mock private UserProtoMapper mapper;
+  @Mock private ICacheService cacheService; 
 
   private UserServiceImpl service;
 
@@ -48,7 +46,7 @@ class UserServiceImplTest {
 
   @BeforeEach
   void setUp() {
-    service = new UserServiceImpl(userRepository, addressRepository, mapper);
+    service = new UserServiceImpl(userRepository, addressRepository, mapper, cacheService);
 
     protoUser = User.newBuilder()
         .setUserId("550e8400e29b41d4a716446655440000")

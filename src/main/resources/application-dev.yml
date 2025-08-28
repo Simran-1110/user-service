@@ -1,0 +1,50 @@
+# Development Profile Configuration
+spring:
+  # Override default values for development
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      password: 
+      database: 0
+  
+  cache:
+    redis:
+      time-to-live: 3600000  # 1 hour
+      key-prefix: "user-service:dev:"
+
+# Redis Configuration for development
+redis:
+  host: localhost
+  port: 6379
+  password: 
+  database: 0
+  cache:
+    key-prefix:
+      user: "user:dev:"
+      user-list: "user-list:dev:"
+      address: "address:dev:"
+      address-list: "address-list:dev:"
+    ttl:
+      user: 3600
+      user-list: 1800
+      address: 3600
+      address-list: 1800
+
+# Database Configuration for development
+database:
+  mysql:
+    host: localhost
+    port: 3306
+    name: user_service
+    username: app
+    password: password
+    url: jdbc:mysql://localhost:3306/user_service?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
+
+# Logging for development
+logging:
+  level:
+    root: INFO
+    com.nuclei: DEBUG
+    org.springframework.data.redis: DEBUG
+    org.springframework.cache: DEBUG
