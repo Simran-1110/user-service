@@ -1,6 +1,6 @@
 package com.nuclei.user.grpc;
 
-import com.nuclei.user.util.JwtUtil;
+import com.nuclei.user.util.SecurityUtils;
 import io.grpc.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,12 +36,12 @@ class AuthServerInterceptorTest {
     
     ServerCall.Listener<Object> mockListener = mock(ServerCall.Listener.class);
     
-    try (MockedStatic<JwtUtil> jwtMock = Mockito.mockStatic(JwtUtil.class)) {
+    try (MockedStatic<SecurityUtils> securityMock = Mockito.mockStatic(SecurityUtils.class)) {
       io.jsonwebtoken.Claims mockClaims = mock(io.jsonwebtoken.Claims.class);
-      when(mockClaims.getSubject()).thenReturn("test@example.com");
       when(mockClaims.get("role", String.class)).thenReturn("ADMIN");
+      when(mockClaims.get("userId", String.class)).thenReturn("user123");
       
-      jwtMock.when(() -> JwtUtil.parseClaims(validToken)).thenReturn(mockClaims);
+      securityMock.when(() -> SecurityUtils.parseJwtClaims(validToken)).thenReturn(mockClaims);
       when(callHandler.startCall(any(), any())).thenReturn(mockListener);
 
       // Execute
@@ -90,8 +90,8 @@ class AuthServerInterceptorTest {
     
     ServerCall.Listener<Object> mockListener = mock(ServerCall.Listener.class);
     
-    try (MockedStatic<JwtUtil> jwtMock = Mockito.mockStatic(JwtUtil.class)) {
-      jwtMock.when(() -> JwtUtil.parseClaims(invalidToken)).thenThrow(new RuntimeException("Token parsing failed"));
+    try (MockedStatic<SecurityUtils> securityMock = Mockito.mockStatic(SecurityUtils.class)) {
+      securityMock.when(() -> SecurityUtils.parseJwtClaims(invalidToken)).thenThrow(new RuntimeException("Token parsing failed"));
       when(callHandler.startCall(any(), any())).thenReturn(mockListener);
 
       // Execute
@@ -111,12 +111,12 @@ class AuthServerInterceptorTest {
     
     ServerCall.Listener<Object> mockListener = mock(ServerCall.Listener.class);
     
-    try (MockedStatic<JwtUtil> jwtMock = Mockito.mockStatic(JwtUtil.class)) {
+    try (MockedStatic<SecurityUtils> securityMock = Mockito.mockStatic(SecurityUtils.class)) {
       io.jsonwebtoken.Claims mockClaims = mock(io.jsonwebtoken.Claims.class);
-      when(mockClaims.getSubject()).thenReturn("test@example.com");
       when(mockClaims.get("role", String.class)).thenReturn("ADMIN");
+      when(mockClaims.get("userId", String.class)).thenReturn("user123");
       
-      jwtMock.when(() -> JwtUtil.parseClaims(validToken)).thenReturn(mockClaims);
+      securityMock.when(() -> SecurityUtils.parseJwtClaims(validToken)).thenReturn(mockClaims);
       when(callHandler.startCall(any(), any())).thenReturn(mockListener);
 
       // Execute
@@ -151,12 +151,12 @@ class AuthServerInterceptorTest {
     
     ServerCall.Listener<Object> mockListener = mock(ServerCall.Listener.class);
     
-    try (MockedStatic<JwtUtil> jwtMock = Mockito.mockStatic(JwtUtil.class)) {
+    try (MockedStatic<SecurityUtils> securityMock = Mockito.mockStatic(SecurityUtils.class)) {
       io.jsonwebtoken.Claims mockClaims = mock(io.jsonwebtoken.Claims.class);
-      when(mockClaims.getSubject()).thenReturn("test@example.com");
       when(mockClaims.get("role", String.class)).thenReturn("ADMIN");
+      when(mockClaims.get("userId", String.class)).thenReturn("user123");
       
-      jwtMock.when(() -> JwtUtil.parseClaims(validToken)).thenReturn(mockClaims);
+      securityMock.when(() -> SecurityUtils.parseJwtClaims(validToken)).thenReturn(mockClaims);
       when(callHandler.startCall(any(), any())).thenReturn(mockListener);
 
       // Execute
@@ -176,12 +176,12 @@ class AuthServerInterceptorTest {
     
     ServerCall.Listener<Object> mockListener = mock(ServerCall.Listener.class);
     
-    try (MockedStatic<JwtUtil> jwtMock = Mockito.mockStatic(JwtUtil.class)) {
+    try (MockedStatic<SecurityUtils> securityMock = Mockito.mockStatic(SecurityUtils.class)) {
       io.jsonwebtoken.Claims mockClaims = mock(io.jsonwebtoken.Claims.class);
-      when(mockClaims.getSubject()).thenReturn(null);
       when(mockClaims.get("role", String.class)).thenReturn(null);
+      when(mockClaims.get("userId", String.class)).thenReturn(null);
       
-      jwtMock.when(() -> JwtUtil.parseClaims(validToken)).thenReturn(mockClaims);
+      securityMock.when(() -> SecurityUtils.parseJwtClaims(validToken)).thenReturn(mockClaims);
       when(callHandler.startCall(any(), any())).thenReturn(mockListener);
 
       // Execute
@@ -201,12 +201,12 @@ class AuthServerInterceptorTest {
     
     ServerCall.Listener<Object> mockListener = mock(ServerCall.Listener.class);
     
-    try (MockedStatic<JwtUtil> jwtMock = Mockito.mockStatic(JwtUtil.class)) {
+    try (MockedStatic<SecurityUtils> securityMock = Mockito.mockStatic(SecurityUtils.class)) {
       io.jsonwebtoken.Claims mockClaims = mock(io.jsonwebtoken.Claims.class);
-      when(mockClaims.getSubject()).thenReturn("");
       when(mockClaims.get("role", String.class)).thenReturn("");
+      when(mockClaims.get("userId", String.class)).thenReturn("");
       
-      jwtMock.when(() -> JwtUtil.parseClaims(validToken)).thenReturn(mockClaims);
+      securityMock.when(() -> SecurityUtils.parseJwtClaims(validToken)).thenReturn(mockClaims);
       when(callHandler.startCall(any(), any())).thenReturn(mockListener);
 
       // Execute
@@ -226,12 +226,12 @@ class AuthServerInterceptorTest {
     
     ServerCall.Listener<Object> mockListener = mock(ServerCall.Listener.class);
     
-    try (MockedStatic<JwtUtil> jwtMock = Mockito.mockStatic(JwtUtil.class)) {
+    try (MockedStatic<SecurityUtils> securityMock = Mockito.mockStatic(SecurityUtils.class)) {
       io.jsonwebtoken.Claims mockClaims = mock(io.jsonwebtoken.Claims.class);
-      when(mockClaims.getSubject()).thenReturn("test@example.com");
       when(mockClaims.get("role", String.class)).thenReturn("ADMIN");
+      when(mockClaims.get("userId", String.class)).thenReturn("user123");
       
-      jwtMock.when(() -> JwtUtil.parseClaims(validToken)).thenReturn(mockClaims);
+      securityMock.when(() -> SecurityUtils.parseJwtClaims(validToken)).thenReturn(mockClaims);
       when(callHandler.startCall(any(), any())).thenReturn(mockListener);
 
       // Execute

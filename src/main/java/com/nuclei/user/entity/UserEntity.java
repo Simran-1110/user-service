@@ -14,14 +14,12 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
-import com.nuclei.user.listener.SensitiveDataEncryptionListener;
+import lombok.ToString;
+import com.nuclei.user.listener.UserEntityListener;
 import javax.persistence.Convert;
 import com.nuclei.user.util.AesStringAttributeConverter;
 import java.util.List;
 import java.util.ArrayList;
-import java.util.UUID;
-import javax.persistence.PrePersist;
-
 
 @Entity
 @Table(name = "users", uniqueConstraints = {
@@ -33,7 +31,8 @@ import javax.persistence.PrePersist;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-@EntityListeners(SensitiveDataEncryptionListener.class)
+@ToString(exclude = {"passwordHash", "email"}) // Exclude sensitive fields
+@EntityListeners(UserEntityListener.class)
 public class UserEntity extends Auditable {
 
   @Id
@@ -69,12 +68,4 @@ public class UserEntity extends Auditable {
   @OneToMany(mappedBy = "user")
   @Builder.Default
   private List<AddressEntity> addresses = new ArrayList<>();
-
-  @PrePersist
-  protected void onCreate() {
-    if (userId == null) {
-      userId = UUID.randomUUID().toString().replace("-", "");
-    }
-  }
-
 }

@@ -13,31 +13,29 @@ public interface ICacheService {
     /**
      * User caching operations
      */
-    User getCachedUser(String userId);
-    void cacheUser(String userId, User user);
+    UserEntity getCachedUser(String userId);
+    void cacheUser(String userId, UserEntity user);
     void invalidateUserCache(String userId);
-    void invalidateAllUserCaches();
 
     /**
      * User list caching operations
      */
-    Page<User> getCachedUserList(String cacheKey, int page, int size, String role);
-    void cacheUserList(String cacheKey, Page<User> userList);
+    Page<UserEntity> getCachedUserList(String cacheKey, int page, int size, String role);
+    void cacheUserList(String cacheKey, Page<UserEntity> userList);
     void invalidateUserListCaches();
 
     /**
      * Address caching operations
      */
-    Address getCachedAddress(String addressId);
-    void cacheAddress(String addressId, Address address);
+    AddressEntity getCachedAddress(String addressId);
+    void cacheAddress(String addressId, AddressEntity address);
     void invalidateAddressCache(String addressId);
-    void invalidateAllAddressCaches();
 
     /**
      * Address list caching operations
      */
-    List<Address> getCachedAddressList(String cacheKey);
-    void cacheAddressList(String cacheKey, List<Address> addressList);
+    List<AddressEntity> getCachedAddressList(String cacheKey);
+    void cacheAddressList(String cacheKey, List<AddressEntity> addressList);
     void invalidateAddressListCachesForUser(String userId);
 
     /**

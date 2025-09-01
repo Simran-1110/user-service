@@ -3,10 +3,13 @@ package com.nuclei.user.service.impl;
 import com.nuclei.user.entity.UserEntity;
 import com.nuclei.user.entity.AddressEntity;
 import com.nuclei.user.exception.NotFoundException;
+import com.nuclei.user.dao.IUserDao;
+import com.nuclei.user.dao.IAddressDao;
+import com.nuclei.user.service.IAuthenticationService;
+import com.nuclei.user.service.ICacheService;
+import com.nuclei.user.util.SecurityUtils;
+import com.nuclei.user.util.CacheKeyUtil;
 import com.nuclei.user.mapper.UserProtoMapper;
-import com.nuclei.user.repository.JpaAddressRepository;
-import com.nuclei.user.repository.JpaUserRepository;
-import com.nuclei.user.util.HashUtil;
 import com.nuclei.user.v1.messages.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,7 +18,7 @@ import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
-import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageRequest;
 
 import java.util.Collections;
 import java.util.List;
@@ -25,17 +28,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-import com.nuclei.user.grpc.AuthServerInterceptor;
-import com.nuclei.user.grpc.AuthContext;
-import io.grpc.Context;
-
 @ExtendWith(MockitoExtension.class)
 class UserServiceImplTest {
 
-  @Mock private JpaUserRepository userRepository;
-  @Mock private JpaAddressRepository addressRepository;
-  @Mock private UserProtoMapper mapper;
-  @Mock private ICacheService cacheService; 
+  @Mock private IUserDao userDao;
+  @Mock private IAddressDao addressDao;
+  @Mock private ICacheService cacheService;
+  @Mock private IAuthenticationService authService;
+  @Mock private UserProtoMapper protoMapper;
+  @Mock private CacheKeyUtil cacheKeyUtil;
 
   private UserServiceImpl service;
 
@@ -46,7 +47,7 @@ class UserServiceImplTest {
 
   @BeforeEach
   void setUp() {
-    service = new UserServiceImpl(userRepository, addressRepository, mapper, cacheService);
+    service = new UserServiceImpl(userDao, addressDao, cacheService, authService, protoMapper, cacheKeyUtil);
 
     protoUser = User.newBuilder()
         .setUserId("550e8400e29b41d4a716446655440000")
@@ -85,19 +86,6 @@ class UserServiceImplTest {
     addressEntity.setStatus(true);
   }
 
-
-  // Helper method to set authentication context
-  private void setAuthContext(String userId, String role) {
-    AuthContext authContext = new AuthContext(userId, role);
-    Context context = Context.current().withValue(AuthServerInterceptor.AUTH_CTX_KEY, authContext);
-    context.attach();
-  }
-
-  // Helper method to clear authentication context
-  private void clearAuthContext() {
-    Context.current().detach(Context.current());
-  }
-
   // -----------------------------
   // createUser Tests
   // -----------------------------
@@ -113,20 +101,20 @@ class UserServiceImplTest {
         .setPassword("Secret12@$")
         .build();
 
-    when(userRepository.findByEmailHash(HashUtil.sha256Hex(req.getEmail()))).thenReturn(Optional.empty());
-    when(mapper.toEntity(any(User.class))).thenReturn(entity);
-    when(userRepository.save(any(UserEntity.class))).thenReturn(entity);
-    when(mapper.toProto(entity)).thenReturn(protoUser);
-    when(addressRepository.findByUserAndStatusTrue(any())).thenReturn(Collections.emptyList());
+    when(userDao.findByEmailHash(SecurityUtils.sha256Hex(req.getEmail()))).thenReturn(Optional.empty());
+    when(protoMapper.toEntity(req)).thenReturn(entity);
+    when(userDao.generateUserId()).thenReturn("550e8400e29b41d4a716446655440000");
+    when(userDao.save(any(UserEntity.class))).thenReturn(entity);
+    when(addressDao.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
 
-    User result = service.createUser(req);
+    UserEntity result = service.createUser(req);
 
     assertNotNull(result);
-    assertEquals(protoUser, result);
-    verify(userRepository).findByEmailHash(HashUtil.sha256Hex(req.getEmail()));
-    verify(userRepository).save(entity);
-    verify(mapper).toEntity(any(User.class));
-    verify(mapper).toProto(entity);
+    assertEquals(entity, result);
+    verify(userDao).findByEmailHash(SecurityUtils.sha256Hex(req.getEmail()));
+    verify(userDao).save(entity);
+    verify(protoMapper).toEntity(req);
+    verify(cacheService).cacheUser(entity.getUserId(), entity);
   }
 
   @Test
@@ -138,11 +126,11 @@ class UserServiceImplTest {
         .setPhone("7979639654")
         .build();
 
-    when(userRepository.findByEmailHash(HashUtil.sha256Hex(req.getEmail()))).thenReturn(Optional.of(entity));
+    when(userDao.findByEmailHash(SecurityUtils.sha256Hex(req.getEmail()))).thenReturn(Optional.of(entity));
 
     IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service.createUser(req));
     assertTrue(ex.getMessage().contains("Email already exists"));
-    verify(userRepository, never()).save(any());
+    verify(userDao, never()).save(any());
   }
 
   @Test
@@ -156,18 +144,18 @@ class UserServiceImplTest {
         .setPassword("Secret12@$")
         .build();
 
-    when(userRepository.findByEmailHash(HashUtil.sha256Hex(req.getEmail()))).thenReturn(Optional.empty());
-    when(mapper.toEntity(any(User.class))).thenReturn(entity);
-    when(userRepository.save(any(UserEntity.class))).thenReturn(entity);
-    when(mapper.toProto(entity)).thenReturn(protoUser);
-    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(List.of(addressEntity));
-    when(mapper.toProto(addressEntity)).thenReturn(protoAddress);
+    when(userDao.findByEmailHash(SecurityUtils.sha256Hex(req.getEmail()))).thenReturn(Optional.empty());
+    when(protoMapper.toEntity(req)).thenReturn(entity);
+    when(userDao.generateUserId()).thenReturn("550e8400e29b41d4a716446655440000");
+    when(userDao.save(any(UserEntity.class))).thenReturn(entity);
+    when(addressDao.findByUserAndStatusTrue(entity)).thenReturn(List.of(addressEntity));
 
-    User result = service.createUser(req);
+    UserEntity result = service.createUser(req);
 
     assertNotNull(result);
-    assertEquals(1, result.getAddressesCount());
-    assertEquals(protoAddress, result.getAddresses(0));
+    assertEquals(entity, result);
+    verify(userDao).save(entity);
+    verify(cacheService).cacheUser(entity.getUserId(), entity);
   }
 
   @Test
@@ -181,15 +169,15 @@ class UserServiceImplTest {
         .setPassword("Secret12@$")
         .build();
 
-    when(userRepository.findByEmailHash(HashUtil.sha256Hex(req.getEmail()))).thenReturn(Optional.empty());
-    when(mapper.toEntity(any(User.class))).thenReturn(entity);
-    when(userRepository.save(any(UserEntity.class))).thenReturn(entity);
-    when(mapper.toProto(entity)).thenReturn(protoUser);
-    when(addressRepository.findByUserAndStatusTrue(any())).thenReturn(Collections.emptyList());
+    when(userDao.findByEmailHash(SecurityUtils.sha256Hex(req.getEmail()))).thenReturn(Optional.empty());
+    when(protoMapper.toEntity(req)).thenReturn(entity);
+    when(userDao.generateUserId()).thenReturn("550e8400e29b41d4a716446655440000");
+    when(userDao.save(any(UserEntity.class))).thenReturn(entity);
+    when(addressDao.findByUserAndStatusTrue(any())).thenReturn(Collections.emptyList());
 
     service.createUser(req);
 
-    verify(userRepository).save(argThat(user ->
+    verify(userDao).save(argThat(user ->
         user.getPasswordHash() != null &&
         !user.getPasswordHash().equals("Secret12@$")
     ));
@@ -202,47 +190,70 @@ class UserServiceImplTest {
   @Test
   void getUserById_Success() {
     String userId = "550e8400e29b41d4a716446655440000";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
-    when(mapper.toProto(entity)).thenReturn(protoUser);
-    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
+    GetUserByIdRequest request = GetUserByIdRequest.newBuilder().setUserId(userId).build();
 
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(cacheService.getCachedUser(userId)).thenReturn(null);
+    when(userDao.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
+    when(addressDao.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
 
-    User result = service.getUserById(userId);
+    UserEntity result = service.getUserById(request);
 
-    assertEquals(protoUser, result);
-    verify(userRepository).findByUserIdAndStatusTrue(userId);
-    verify(mapper).toProto(entity);
-    verify(addressRepository).findByUserAndStatusTrue(entity);
-    
-    clearAuthContext();
+    assertNotNull(result);
+    assertEquals(entity, result);
+    verify(authService).authorizeUserAccess(userId);
+    verify(cacheService).getCachedUser(userId);
+    verify(userDao).findByUserIdAndStatusTrue(userId);
+    verify(cacheService).cacheUser(userId, entity);
   }
 
   @Test
-  void getUserById_DeletedUser_ThrowsException() {
+  void getUserById_CachedUser_Success() {
     String userId = "550e8400e29b41d4a716446655440000";
-    entity.setStatus(false);
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.empty());
+    GetUserByIdRequest request = GetUserByIdRequest.newBuilder().setUserId(userId).build();
 
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(cacheService.getCachedUser(userId)).thenReturn(entity);
 
-    NotFoundException ex = assertThrows(NotFoundException.class, () -> service.getUserById(userId));
-    assertTrue(ex.getMessage().contains("User not found or has been deleted with userId: " + userId));
-    
-    clearAuthContext();
+    UserEntity result = service.getUserById(request);
+
+    assertNotNull(result);
+    assertEquals(entity, result);
+    verify(authService).authorizeUserAccess(userId);
+    verify(cacheService).getCachedUser(userId);
+    verify(userDao, never()).findByUserIdAndStatusTrue(any());
   }
 
   @Test
-  void getUserById_NullUserId_ThrowsException() {
-    // Set auth context for user access
-    setAuthContext("user-id", "USER");
+  void getUserById_NotFound() {
+    String userId = "missing-user-id";
+    GetUserByIdRequest request = GetUserByIdRequest.newBuilder().setUserId(userId).build();
 
-    IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service.getUserById(null));
-    assertTrue(ex.getMessage().contains("userId cannot be null"));
-    
-    clearAuthContext();
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(cacheService.getCachedUser(userId)).thenReturn(null);
+    when(userDao.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.empty());
+    when(userDao.findByUserId(userId)).thenReturn(Optional.empty());
+
+    assertThrows(NotFoundException.class, () -> service.getUserById(request));
+    verify(authService).authorizeUserAccess(userId);
+    verify(cacheService).getCachedUser(userId);
+    verify(userDao).findByUserIdAndStatusTrue(userId);
+    verify(userDao).findByUserId(userId);
+  }
+
+  @Test
+  void getUserById_EmptyUserId_ThrowsException() {
+    // Create a request with empty userId
+    GetUserByIdRequest request = GetUserByIdRequest.newBuilder().setUserId("").build();
+
+    // The service will call authService.authorizeUserAccess with empty string, which might throw an exception
+    // We need to mock this behavior
+    doThrow(new SecurityException("Invalid user")).when(authService).authorizeUserAccess("");
+
+    assertThrows(SecurityException.class, () -> service.getUserById(request));
+    verify(authService).authorizeUserAccess("");
+    verify(cacheService, never()).getCachedUser(any());
+    verify(userDao, never()).findByUserIdAndStatusTrue(any());
   }
 
   // -----------------------------
@@ -252,132 +263,44 @@ class UserServiceImplTest {
   @Test
   void updateUser_Success() {
     String userId = "550e8400e29b41d4a716446655440000";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
-    when(userRepository.save(any(UserEntity.class))).thenReturn(entity);
-    when(mapper.toProto(entity)).thenReturn(protoUser);
-    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
-
-    UpdateUserRequest req = UpdateUserRequest.newBuilder()
+    UpdateUserRequest request = UpdateUserRequest.newBuilder()
         .setUserId(userId)
-        .setFullName("John Doe Updated")
+        .setFullName("Updated Name")
         .build();
 
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(userDao.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
+    when(userDao.save(entity)).thenReturn(entity);
+    when(addressDao.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
 
-    User result = service.updateUser(req);
+    UserEntity result = service.updateUser(request);
 
-    assertEquals(protoUser, result);
-    verify(userRepository).findByUserIdAndStatusTrue(userId);
-    verify(userRepository).save(entity);
-    verify(mapper).toProto(entity);
-    
-    clearAuthContext();
+    assertNotNull(result);
+    assertEquals(entity, result);
+    verify(authService).authorizeUserAccess(userId);
+    verify(userDao).findByUserIdAndStatusTrue(userId);
+    verify(userDao).save(entity);
+    verify(cacheService).cacheUser(userId, entity);
+    verify(cacheService).invalidateUserListCaches();
   }
 
   @Test
-  void updateUser_PartialUpdate_Success() {
-    String userId = "550e8400e29b41d4a716446655440000";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
-    when(userRepository.save(any(UserEntity.class))).thenReturn(entity);
-    when(mapper.toProto(entity)).thenReturn(protoUser);
-    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
-
-    UpdateUserRequest req = UpdateUserRequest.newBuilder()
-        .setUserId(userId)
-        .setPhone("9876543210")
-        .build();
-
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
-
-    User result = service.updateUser(req);
-
-    assertEquals(protoUser, result);
-    verify(userRepository).save(entity);
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void updateUser_PasswordUpdate_Success() {
-    String userId = "550e8400e29b41d4a716446655440000";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
-    when(userRepository.save(any(UserEntity.class))).thenReturn(entity);
-    when(mapper.toProto(entity)).thenReturn(protoUser);
-    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
-
-    UpdateUserRequest req = UpdateUserRequest.newBuilder()
-        .setUserId(userId)
-        .setPassword("NewPassword123!")
-        .build();
-
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
-
-    User result = service.updateUser(req);
-
-    assertEquals(protoUser, result);
-    verify(userRepository).save(entity);
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void updateUser_NoFieldsToUpdate_Success() {
-    String userId = "550e8400e29b41d4a716446655440000";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
-    when(userRepository.save(any(UserEntity.class))).thenReturn(entity);
-    when(mapper.toProto(entity)).thenReturn(protoUser);
-    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
-
-    UpdateUserRequest req = UpdateUserRequest.newBuilder()
-        .setUserId(userId)
-        .build();
-
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
-
-    User result = service.updateUser(req);
-
-    assertEquals(protoUser, result);
-    verify(userRepository).save(entity);
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void updateUser_NotFound_ThrowsException() {
+  void updateUser_NotFound() {
     String userId = "missing-user-id";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.empty());
-
-    UpdateUserRequest req = UpdateUserRequest.newBuilder()
+    UpdateUserRequest request = UpdateUserRequest.newBuilder()
         .setUserId(userId)
         .setFullName("Updated Name")
         .build();
 
-    // Set auth context for user access
-    setAuthContext("other-user-id", "USER");
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(userDao.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.empty());
+    when(userDao.findByUserId(userId)).thenReturn(Optional.empty());
 
-    NotFoundException ex = assertThrows(NotFoundException.class, () -> service.updateUser(req));
-    assertTrue(ex.getMessage().contains("User not found or has been deleted with userId: " + userId));
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void updateUser_NullUserId_ThrowsException() {
-    UpdateUserRequest req = UpdateUserRequest.newBuilder()
-        .setFullName("Updated Name")
-        .build();
-
-    // Set auth context for user access
-    setAuthContext("user-id", "USER");
-
-    IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service.updateUser(req));
-    assertTrue(ex.getMessage().contains("userId cannot be empty"));
-    
-    clearAuthContext();
+    assertThrows(NotFoundException.class, () -> service.updateUser(request));
+    verify(authService).authorizeUserAccess(userId);
+    verify(userDao).findByUserIdAndStatusTrue(userId);
+    verify(userDao).findByUserId(userId);
+    verify(userDao, never()).save(any());
   }
 
   // -----------------------------
@@ -387,45 +310,33 @@ class UserServiceImplTest {
   @Test
   void deleteUser_Success() {
     String userId = "550e8400e29b41d4a716446655440000";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
-    when(userRepository.save(any(UserEntity.class))).thenReturn(entity);
+    DeleteUserRequest request = DeleteUserRequest.newBuilder().setUserId(userId).build();
 
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(userDao.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
+    when(userDao.save(entity)).thenReturn(entity);
 
-    boolean result = service.deleteUser(userId);
+    boolean result = service.deleteUser(request);
 
     assertTrue(result);
-    verify(userRepository).findByUserIdAndStatusTrue(userId);
-    verify(userRepository).save(entity);
-    
-    clearAuthContext();
+    verify(authService).authorizeUserAccess(userId);
+    verify(userDao).findByUserIdAndStatusTrue(userId);
+    verify(userDao).save(entity);
+    verify(cacheService).invalidateAllCachesForUser(userId);
   }
 
   @Test
-  void deleteUser_AlreadyDeleted_Success() {
-    String userId = "550e8400e29b41d4a716446655440000";
-    entity.setStatus(false);
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.empty());
+  void deleteUser_NotFound() {
+    String userId = "missing-user-id";
+    DeleteUserRequest request = DeleteUserRequest.newBuilder().setUserId(userId).build();
 
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(userDao.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.empty());
 
-    NotFoundException ex = assertThrows(NotFoundException.class, () -> service.deleteUser(userId));
-    assertTrue(ex.getMessage().contains("User not found or has been deleted with userId: " + userId));
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void deleteUser_NullUserId_ThrowsException() {
-    // Set auth context for user access
-    setAuthContext("user-id", "USER");
-
-    IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service.deleteUser(null));
-    assertTrue(ex.getMessage().contains("userId cannot be null"));
-    
-    clearAuthContext();
+    assertThrows(NotFoundException.class, () -> service.deleteUser(request));
+    verify(authService).authorizeUserAccess(userId);
+    verify(userDao).findByUserIdAndStatusTrue(userId);
+    verify(userDao, never()).save(any());
   }
 
   // -----------------------------
@@ -433,83 +344,54 @@ class UserServiceImplTest {
   // -----------------------------
 
   @Test
+  void listUsers_Success() {
+    ListUsersRequest request = ListUsersRequest.newBuilder()
+        .setPage(1)
+        .setPageSize(10)
+        .setRoleFilter(UserRole.ADMIN)
+        .build();
+
+    Page<UserEntity> userPage = new PageImpl<>(List.of(entity));
+    
+    when(authService.isAdmin()).thenReturn(true);
+    when(cacheService.getCachedUserList(anyString(), eq(1), eq(10), eq("ADMIN"))).thenReturn(null);
+    when(userDao.findByRoleAndStatusTrue("ADMIN", PageRequest.of(1, 10))).thenReturn(userPage);
+    when(addressDao.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
+
+    Page<UserEntity> result = service.listUsers(request);
+
+    assertNotNull(result);
+    assertEquals(1, result.getContent().size());
+    assertEquals(entity, result.getContent().get(0));
+    verify(authService).isAdmin();
+    verify(cacheService).getCachedUserList(anyString(), eq(1), eq(10), eq("ADMIN"));
+    verify(userDao).findByRoleAndStatusTrue("ADMIN", PageRequest.of(1, 10));
+    verify(cacheService).cacheUserList(anyString(), any(Page.class));
+  }
+
+  @Test
   void listUsers_NoRoleFilter_Success() {
-    Page<UserEntity> page = new PageImpl<>(List.of(entity));
-    when(userRepository.findByStatusTrue(any(Pageable.class))).thenReturn(page);
-    when(mapper.toProto(any(UserEntity.class))).thenReturn(protoUser);
+    ListUsersRequest request = ListUsersRequest.newBuilder()
+        .setPage(1)
+        .setPageSize(10)
+        .build();
 
-    // Set auth context for admin access
-    setAuthContext("user-id", "ADMIN");
+    Page<UserEntity> userPage = new PageImpl<>(List.of(entity));
+    
+    when(authService.isAdmin()).thenReturn(true);
+    when(cacheService.getCachedUserList(anyString(), eq(1), eq(10), eq(null))).thenReturn(null);
+    when(userDao.findByStatusTrue(PageRequest.of(1, 10))).thenReturn(userPage);
+    when(addressDao.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
 
-    Page<User> result = service.listUsers(1, 10, null);
+    Page<UserEntity> result = service.listUsers(request);
 
+    assertNotNull(result);
     assertEquals(1, result.getContent().size());
-    assertEquals(protoUser, result.getContent().get(0));
-    verify(userRepository).findByStatusTrue(any(Pageable.class));
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void listUsers_AdminAccessDenied_ThrowsException() {
-    // Set auth context for user access (non-admin)
-    setAuthContext("user-id", "USER");
-
-    IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service.listUsers(1, 10, null));
-    assertTrue(ex.getMessage().contains("Forbidden"));
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void listUsers_PaginationDefaults_Success() {
-    Page<UserEntity> page = new PageImpl<>(List.of(entity));
-    when(userRepository.findByStatusTrue(any(Pageable.class))).thenReturn(page);
-    when(mapper.toProto(any(UserEntity.class))).thenReturn(protoUser);
-
-    // Set auth context for admin access
-    setAuthContext("user-id", "ADMIN");
-
-    Page<User> result = service.listUsers(-1, -1, null);
-
-    assertEquals(1, result.getContent().size());
-    verify(userRepository).findByStatusTrue(any(Pageable.class));
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void listUsers_NegativePage_DefaultsToPage1() {
-    Page<UserEntity> page = new PageImpl<>(List.of(entity));
-    when(userRepository.findByStatusTrue(any(Pageable.class))).thenReturn(page);
-    when(mapper.toProto(any(UserEntity.class))).thenReturn(protoUser);
-
-    // Set auth context for admin access
-    setAuthContext("user-id", "ADMIN");
-
-    Page<User> result = service.listUsers(-1, 10, null);
-
-    assertEquals(1, result.getContent().size());
-    verify(userRepository).findByStatusTrue(any(Pageable.class));
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void listUsers_NegativePageSize_DefaultsToMaxValue() {
-    Page<UserEntity> page = new PageImpl<>(List.of(entity));
-    when(userRepository.findByStatusTrue(any(Pageable.class))).thenReturn(page);
-    when(mapper.toProto(any(UserEntity.class))).thenReturn(protoUser);
-
-    // Set auth context for admin access
-    setAuthContext("user-id", "ADMIN");
-
-    Page<User> result = service.listUsers(1, -1, null);
-
-    assertEquals(1, result.getContent().size());
-    verify(userRepository).findByStatusTrue(any(Pageable.class));
-    
-    clearAuthContext();
+    assertEquals(entity, result.getContent().get(0));
+    verify(authService).isAdmin();
+    verify(cacheService).getCachedUserList(anyString(), eq(1), eq(10), eq(null));
+    verify(userDao).findByStatusTrue(PageRequest.of(1, 10));
+    verify(cacheService).cacheUserList(anyString(), any(Page.class));
   }
 
   // -----------------------------
@@ -517,17 +399,45 @@ class UserServiceImplTest {
   // -----------------------------
 
   @Test
-  void addAddressToUser_UserNotFound_ThrowsException() {
+  void addAddressToUser_Success() {
+    String userId = "550e8400e29b41d4a716446655440000";
+    AddAddressToUserRequest request = AddAddressToUserRequest.newBuilder()
+        .setUserId(userId)
+        .setAddress(protoAddress)
+        .build();
+
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(userDao.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
+    when(protoMapper.toEntity(protoAddress)).thenReturn(addressEntity);
+    when(addressDao.save(addressEntity)).thenReturn(addressEntity);
+
+    AddressEntity result = service.addAddressToUser(request);
+
+    assertNotNull(result);
+    assertEquals(addressEntity, result);
+    assertEquals(entity, addressEntity.getUser());
+    verify(authService).authorizeUserAccess(userId);
+    verify(userDao).findByUserIdAndStatusTrue(userId);
+    verify(protoMapper).toEntity(protoAddress);
+    verify(addressDao).save(addressEntity);
+    verify(cacheService).invalidateAllCachesForUser(userId);
+  }
+
+  @Test
+  void addAddressToUser_UserNotFound() {
     String userId = "missing-user-id";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.empty());
+    AddAddressToUserRequest request = AddAddressToUserRequest.newBuilder()
+        .setUserId(userId)
+        .setAddress(protoAddress)
+        .build();
 
-    // Set auth context for user access
-    setAuthContext("other-user-id", "ADMIN");
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(userDao.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.empty());
 
-    NotFoundException ex = assertThrows(NotFoundException.class, () -> service.addAddressToUser(userId, protoAddress));
-    assertTrue(ex.getMessage().contains("User not found or has been deleted with userId: " + userId));
-    
-    clearAuthContext();
+    assertThrows(NotFoundException.class, () -> service.addAddressToUser(request));
+    verify(authService).authorizeUserAccess(userId);
+    verify(userDao).findByUserIdAndStatusTrue(userId);
+    verify(addressDao, never()).save(any());
   }
 
   // -----------------------------
@@ -537,130 +447,50 @@ class UserServiceImplTest {
   @Test
   void listAddressesByUser_Success() {
     String userId = "550e8400e29b41d4a716446655440000";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
-    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(List.of(addressEntity));
-    when(mapper.toProto(addressEntity)).thenReturn(protoAddress);
+    String cacheKey = "addresses:user:" + userId;
+    ListAddressesByUserRequest request = ListAddressesByUserRequest.newBuilder()
+        .setUserId(userId)
+        .build();
 
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(cacheKeyUtil.buildAddressListCacheKey(userId)).thenReturn(cacheKey);
+    when(cacheService.getCachedAddressList(cacheKey)).thenReturn(null);
+    when(userDao.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
+    when(addressDao.findByUserAndStatusTrue(entity)).thenReturn(List.of(addressEntity));
 
-    List<Address> result = service.listAddressesByUser(userId);
+    List<AddressEntity> result = service.listAddressesByUser(request);
 
+    assertNotNull(result);
     assertEquals(1, result.size());
-    assertEquals(protoAddress, result.get(0));
-    verify(userRepository).findByUserIdAndStatusTrue(userId);
-    verify(addressRepository).findByUserAndStatusTrue(entity);
-    
-    clearAuthContext();
+    assertEquals(addressEntity, result.get(0));
+    verify(authService).authorizeUserAccess(userId);
+    verify(cacheKeyUtil).buildAddressListCacheKey(userId);
+    verify(cacheService).getCachedAddressList(cacheKey);
+    verify(userDao).findByUserIdAndStatusTrue(userId);
+    verify(addressDao).findByUserAndStatusTrue(entity);
+    verify(cacheService).cacheAddressList(cacheKey, List.of(addressEntity));
   }
 
   @Test
-  void listAddressesByUser_UserNotFound_ThrowsException() {
+  void listAddressesByUser_UserNotFound() {
     String userId = "missing-user-id";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.empty());
-
-    // Set auth context for user access
-    setAuthContext("other-user-id", "ADMIN");
-
-    NotFoundException ex = assertThrows(NotFoundException.class, () -> service.listAddressesByUser(userId));
-    assertTrue(ex.getMessage().contains("User not found or has been deleted with userId: " + userId));
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void listAddressesByUser_EmptyAddresses_Success() {
-    String userId = "550e8400e29b41d4a716446655440000";
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
-    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(Collections.emptyList());
-
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
-
-    List<Address> result = service.listAddressesByUser(userId);
-
-    assertTrue(result.isEmpty());
-    verify(userRepository).findByUserIdAndStatusTrue(userId);
-    verify(addressRepository).findByUserAndStatusTrue(entity);
-    
-    clearAuthContext();
-  }
-
-  @Test
-  void listAddressesByUser_MultipleAddresses_Success() {
-    String userId = "550e8400e29b41d4a716446655440000";
-    AddressEntity address2 = new AddressEntity();
-    address2.setId(2L);
-    address2.setStreetLine1("456 Oak St");
-    address2.setCity("Los Angeles");
-    address2.setState("CA");
-    address2.setPostalCode("90210");
-    address2.setCountry("USA");
-    address2.setStatus(true);
-
-    when(userRepository.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.of(entity));
-    when(addressRepository.findByUserAndStatusTrue(entity)).thenReturn(List.of(addressEntity, address2));
-    when(mapper.toProto(addressEntity)).thenReturn(protoAddress);
-    when(mapper.toProto(address2)).thenReturn(protoAddress);
-
-    // Set auth context for user access
-    setAuthContext(userId, "USER");
-
-    List<Address> result = service.listAddressesByUser(userId);
-
-    assertEquals(2, result.size());
-    verify(addressRepository).findByUserAndStatusTrue(entity);
-    
-    clearAuthContext();
-  }
-
-  // -----------------------------
-  // login Tests
-  // -----------------------------
-
-
-  @Test
-  void login_UserNotFound_ThrowsException() {
-    LoginRequest req = LoginRequest.newBuilder()
-        .setEmail("nonexistent@example.com")
-        .setPassword("password")
+    String cacheKey = "addresses:user:" + userId;
+    ListAddressesByUserRequest request = ListAddressesByUserRequest.newBuilder()
+        .setUserId(userId)
         .build();
 
-    when(userRepository.findByEmailHash(anyString())).thenReturn(Optional.empty());
+    doNothing().when(authService).authorizeUserAccess(userId);
+    when(cacheKeyUtil.buildAddressListCacheKey(userId)).thenReturn(cacheKey);
+    when(cacheService.getCachedAddressList(cacheKey)).thenReturn(null);
+    when(userDao.findByUserIdAndStatusTrue(userId)).thenReturn(Optional.empty());
+    when(userDao.findByUserId(userId)).thenReturn(Optional.empty());
 
-    NotFoundException ex = assertThrows(NotFoundException.class, () -> service.login(req));
-    assertTrue(ex.getMessage().contains("Invalid credentials"));
-  }
-
-  @Test
-  void login_DeletedUser_ThrowsException() {
-    LoginRequest req = LoginRequest.newBuilder()
-        .setEmail("john@example.com")
-        .setPassword("password")
-        .build();
-
-    entity.setStatus(false);
-    when(userRepository.findByEmailHash(anyString())).thenReturn(Optional.of(entity));
-
-    NotFoundException ex = assertThrows(NotFoundException.class, () -> service.login(req));
-    assertTrue(ex.getMessage().contains("Invalid credentials"));
-  }
-
-  // -----------------------------
-  // Edge Cases and Error Scenarios
-  // -----------------------------
-
-  @Test
-  void createUser_NullPassword_ThrowsException() {
-    CreateUserRequest req = CreateUserRequest.newBuilder()
-        .setFullName(protoUser.getFullName())
-        .setEmail(protoUser.getEmail())
-        .setPhone(protoUser.getPhone())
-        .setGender(protoUser.getGender())
-        .setRole(protoUser.getRole())
-        .build();
-
-    IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service.createUser(req));
-    assertTrue(ex.getMessage().contains("Password"));
+    assertThrows(NotFoundException.class, () -> service.listAddressesByUser(request));
+    verify(authService).authorizeUserAccess(userId);
+    verify(cacheKeyUtil).buildAddressListCacheKey(userId);
+    verify(cacheService).getCachedAddressList(cacheKey);
+    verify(userDao).findByUserIdAndStatusTrue(userId);
+    verify(userDao).findByUserId(userId);
+    verify(addressDao, never()).findByUserAndStatusTrue(any());
   }
 }

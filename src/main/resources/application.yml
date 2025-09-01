@@ -51,7 +51,10 @@ redis:
 logging:
   level:
     root: ${LOG_LEVEL_ROOT:INFO}
-    com.nuclei: ${LOG_LEVEL_NUCLEI:DEBUG}
+    com.nuclei: ${LOG_LEVEL_NUCLEI:INFO}
+    com.nuclei.user.service.impl.CacheServiceImpl: ${LOG_LEVEL_CACHE:INFO}
+    com.nuclei.user.util.RedisCacheUtil: ${LOG_LEVEL_REDIS:INFO}
+    org.springframework.data.redis.core.RedisConnectionUtils: ${LOG_LEVEL_REDIS_CONN:WARN}
 
 server:
   port: 8082

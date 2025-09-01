@@ -1,151 +1,144 @@
 package com.nuclei.user.service.impl;
 
+import com.nuclei.user.dao.IUserDao;
+import com.nuclei.user.dao.IAddressDao;
 import com.nuclei.user.entity.UserEntity;
 import com.nuclei.user.entity.AddressEntity;
 import com.nuclei.user.exception.NotFoundException;
-import com.nuclei.user.mapper.UserProtoMapper;
-import com.nuclei.user.repository.JpaUserRepository;
-import com.nuclei.user.repository.JpaAddressRepository;
-import com.nuclei.user.service.IUserService;
+import com.nuclei.user.exception.SecurityException;
+
+import com.nuclei.user.service.IAuthenticationService;
 import com.nuclei.user.service.ICacheService;
-import com.nuclei.user.v1.messages.User;
-import com.nuclei.user.v1.messages.Address;
-import com.nuclei.user.v1.messages.LoginRequest;
-import com.nuclei.user.v1.messages.LoginResponse;
-import com.nuclei.user.v1.messages.CreateUserRequest;
-import com.nuclei.user.v1.messages.UpdateUserRequest;
+import com.nuclei.user.service.IUserService;
+import com.nuclei.user.util.SecurityUtils;
+import com.nuclei.user.v1.messages.*;
 import com.nuclei.user.validation.CreateUserValidator;
-import com.nuclei.user.validation.LoginRequestValidator;
 import com.nuclei.user.validation.UpdateUserValidator;
+import com.nuclei.user.mapper.UserProtoMapper;
+import com.nuclei.user.util.CacheKeyUtil;
+
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import com.nuclei.user.util.PasswordHashUtil;
-import com.nuclei.user.util.JwtUtil;
-import com.nuclei.user.grpc.AuthServerInterceptor;
-import com.nuclei.user.grpc.AuthContext;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
+import java.util.List;
+import java.util.ArrayList;
+import java.util.stream.Collectors;
+
+@Slf4j
 @Service
 public class UserServiceImpl implements IUserService {
 
-  private static final Logger logger = LoggerFactory.getLogger(UserServiceImpl.class);
-
-  private final JpaUserRepository userRepository;
-  private final JpaAddressRepository addressRepository;
-  private final UserProtoMapper mapper;
+  private final IUserDao userDao;
+  private final IAddressDao addressDao;
   private final ICacheService cacheService;
+  private final IAuthenticationService authService;
+  private final UserProtoMapper protoMapper;
+  private final CacheKeyUtil cacheKeyUtil;
 
-  public UserServiceImpl(
-      final JpaUserRepository userRepository,
-      final JpaAddressRepository addressRepository,
-      final UserProtoMapper mapper,
-      final ICacheService cacheService
-  ) {
-    this.userRepository = userRepository;
-    this.addressRepository = addressRepository;
-    this.mapper = mapper;
+  public UserServiceImpl(IUserDao userDao, IAddressDao addressDao, 
+                        ICacheService cacheService, IAuthenticationService authService,
+                        UserProtoMapper protoMapper, CacheKeyUtil cacheKeyUtil) {
+    this.userDao = userDao;
+    this.addressDao = addressDao;
     this.cacheService = cacheService;
+    this.authService = authService;
+    this.protoMapper = protoMapper;
+    this.cacheKeyUtil = cacheKeyUtil;
   }
+
+  private static final int DEFAULT_PAGE_SIZE = 20;
+  private static final int MAX_PAGE_SIZE = 100;
 
   @Override
   @Transactional
-  public User createUser(final CreateUserRequest request) {
+  public UserEntity createUser(final CreateUserRequest request) {
     CreateUserValidator.validate(request);
-    final String email = request.getEmail();
     
-    // Check if email already exists
-    userRepository.findByEmailHash(com.nuclei.user.util.HashUtil.sha256Hex(email))
+    final String email = request.getEmail();
+
+    userDao.findByEmailHash(SecurityUtils.sha256Hex(email))
         .ifPresent(existing -> {
           throw new IllegalArgumentException("Email already exists: " + email);
         });
 
-    // Map to entity
-    final UserEntity entity = mapper.toEntity(
-        User.newBuilder()
-            .setFullName(request.getFullName())
-            .setEmail(request.getEmail())
-            .setPhone(request.getPhone())
-            .setGender(request.getGender())
-            .setRole(request.getRole())
-            .build()
-    );
-
+    final UserEntity entity = protoMapper.toEntity(request);
+    entity.setUserId(userDao.generateUserId());
+    
     final String password = request.getPassword();
-    entity.setPasswordHash(PasswordHashUtil.hashPassword(password));
+    entity.setPasswordHash(SecurityUtils.hashPassword(password));
 
-    final UserEntity saved = userRepository.save(entity);
-    final User createdUser = enrichWithAddresses(mapper.toProto(saved), saved);
+    final UserEntity saved = userDao.save(entity);
+
+    final UserEntity userWithAddress = addAddressesToUser(saved);
+
+    cacheService.cacheUser(saved.getUserId(), userWithAddress);
     
-    // Cache the base user (without addresses) to avoid serialization issues
-    cacheService.cacheUser(saved.getUserId(), mapper.toProto(saved));
-    
-    return createdUser;
+    return userWithAddress;
   }
-
 
   @Override
   @Transactional(readOnly = true)
-  public User getUserById(final String userId) {
-    if (userId == null) {
+  public UserEntity getUserById(final GetUserByIdRequest request) {
+    if (request.getUserId() == null) {
       throw new IllegalArgumentException("userId cannot be null");
     }
 
-    logger.debug("Getting user by userId: {}", userId);
+    final String userId = request.getUserId();
 
-    // Try to get from cache first
-    User cachedUser = cacheService.getCachedUser(userId);
+    authService.authorizeUserAccess(userId);
+    
+    log.debug("Getting user by userId: {}", userId);
+
+    UserEntity cachedUser = cacheService.getCachedUser(userId);
     if (cachedUser != null) {
-        logger.debug("Cache hit for user: {}", userId);
-        // Always enrich cached user with addresses (don't cache the enriched version)
-        final UserEntity userEntity = userRepository.findByUserIdAndStatusTrue(userId)
-            .orElseThrow(
-                () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
-            );
-        return enrichWithAddresses(cachedUser, userEntity);
+        log.debug("Cache hit for user: {}", userId);
+        return cachedUser;
     }
 
-    logger.debug("Cache miss for user: {}, fetching from database", userId);
-    
-    // Fetch from database if not in cache
-    final UserEntity user = userRepository.findByUserIdAndStatusTrue(userId)
+    log.debug("Cache miss for user: {}, fetching from database", userId);
+
+    final UserEntity user = userDao.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
-            () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
+            () -> {
+                final var deletedUser = userDao.findByUserId(userId);
+                if (deletedUser.isPresent()) {
+                    return new NotFoundException("User has been deleted with userId: " + userId);
+                } else {
+                    return new NotFoundException("User not found with userId: " + userId);
+                }
+            }
         );
+
+    final UserEntity userWithAddress = addAddressesToUser(user);
+    cacheService.cacheUser(userId, userWithAddress);
     
-    final User userProto = enrichWithAddresses(mapper.toProto(user), user);
-    
-    // Cache the base entity (without addresses) for future requests to avoid serialization issues
-    cacheService.cacheUser(userId, mapper.toProto(user));
-    
-    return userProto;
+    return userWithAddress;
   }
 
   @Override
   @Transactional
-  public User updateUser(final UpdateUserRequest request) {
-
+  public UserEntity updateUser(final UpdateUserRequest request) {
     UpdateUserValidator.validate(request);
     final String userId = request.getUserId();
-    final UserEntity existing = userRepository.findByUserIdAndStatusTrue(userId)
+
+    authService.authorizeUserAccess(userId);
+    
+    final UserEntity existing = userDao.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
-            () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
+            () -> {
+                final var deletedUser = userDao.findByUserId(userId);
+                if (deletedUser.isPresent()) {
+                    return new NotFoundException("User has been deleted with userId: " + userId);
+                } else {
+                    return new NotFoundException("User not found with userId: " + userId);
+                }
+            }
         );
 
-    // Authorization check: only same user or admin/super_admin can update
-    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
-    if (auth == null) {
-      throw new IllegalArgumentException("Missing/invalid token");
-    }
-
-    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
-    if (!allowed && !userId.equals(auth.getUserId())) {
-      throw new IllegalArgumentException("Forbidden");
-    }
-
-    // Update fields if provided
     if (request.hasFullName()) {
       existing.setFullName(request.getFullName());
     }
@@ -162,15 +155,13 @@ public class UserServiceImpl implements IUserService {
       existing.setRole(request.getRole().name());
     }
     if (request.hasPassword()) {
-      existing.setPasswordHash(PasswordHashUtil.hashPassword(request.getPassword()));
+      existing.setPasswordHash(SecurityUtils.hashPassword(request.getPassword()));
     }
 
-    final UserEntity saved = userRepository.save(existing);
-    final User updatedUser = enrichWithAddresses(mapper.toProto(saved), saved);
-    
-    // Update cache with the base user (without addresses) to avoid serialization issues
-    cacheService.cacheUser(userId, mapper.toProto(saved));
-    // Invalidate user list caches since user data changed
+    final UserEntity saved = userDao.save(existing);
+    final UserEntity updatedUser = addAddressesToUser(saved);
+
+    cacheService.cacheUser(userId, updatedUser);
     cacheService.invalidateUserListCaches();
     
     return updatedUser;
@@ -178,31 +169,23 @@ public class UserServiceImpl implements IUserService {
 
   @Override
   @Transactional
-  public boolean deleteUser(final String userId) {
-    if (userId == null) {
+  public boolean deleteUser(final DeleteUserRequest request) {
+    if (request.getUserId() == null) {
       throw new IllegalArgumentException("userId cannot be null");
     }
-    
-    // Get auth context from interceptor
-    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
-    if (auth == null) {
-      throw new IllegalArgumentException("Missing/invalid token");
-    }
-    
-    // Authorization: only same user or admin/super_admin can delete
-    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
-    if (!allowed && !userId.equals(auth.getUserId())) {
-      throw new IllegalArgumentException("Forbidden");
-    }
 
-    final UserEntity user = userRepository.findByUserIdAndStatusTrue(userId)
+    final String userId = request.getUserId();
+
+    authService.authorizeUserAccess(userId);
+    
+    final UserEntity user = userDao.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
             () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
         );
-    user.setStatus(Boolean.FALSE); // mark as deleted
-    userRepository.save(user);
     
-    // Invalidate all caches related to this user
+    user.setStatus(Boolean.FALSE);
+    userDao.save(user);
+
     cacheService.invalidateAllCachesForUser(userId);
     
     return true;
@@ -210,42 +193,46 @@ public class UserServiceImpl implements IUserService {
 
   @Override
   @Transactional(readOnly = true)
-  public Page<User> listUsers(int page, int pageSize, String roleFilter) {
+  public Page<UserEntity> listUsers(ListUsersRequest request) {
+    final int page = request.getPage();
+    final int pageSize = request.getPageSize() > 0 ? Math.min(request.getPageSize(), MAX_PAGE_SIZE) : DEFAULT_PAGE_SIZE;
+    final String roleFilter = request.getRoleFilter() != UserRole.DUMMY_USER_ROLE ? request.getRoleFilter().name() : null;
+    
     if (page < 0) {
       throw new IllegalArgumentException("Page number cannot be negative");
     }
-    if (pageSize <= 0) {
-      throw new IllegalArgumentException("Page size must be positive");
+
+    if (!authService.isAdmin()) {
+      throw new SecurityException("Access denied: user listing requires admin privileges");
     }
 
     final String cacheKey = buildUserListCacheKey(page, pageSize, roleFilter);
-    
-    // Try to get from cache first
-    Page<User> cachedUsers = cacheService.getCachedUserList(cacheKey, page, pageSize, roleFilter);
+
+    Page<UserEntity> cachedUsers = cacheService.getCachedUserList(cacheKey, page, pageSize, roleFilter);
     if (cachedUsers != null) {
-      logger.debug("Cache hit for user list with key: {}", cacheKey);
+      log.debug("Cache hit for user list with key: {}", cacheKey);
       return cachedUsers;
     }
 
-    logger.debug("Cache miss for user list with key: {}, fetching from database", cacheKey);
+    log.debug("Cache miss for user list with key: {}, fetching from database", cacheKey);
 
-    final org.springframework.data.domain.PageRequest pageable = org.springframework.data.domain.PageRequest.of(page, pageSize);
-    final org.springframework.data.domain.Page<UserEntity> pageEntities;
+    final PageRequest pageable = PageRequest.of(page, pageSize);
+    final Page<UserEntity> pageEntities;
     
     if (roleFilter != null && !roleFilter.isEmpty()) {
-      pageEntities = userRepository.findByRoleAndStatusTrue(roleFilter, pageable);
+      pageEntities = userDao.findByRoleAndStatusTrue(roleFilter, pageable);
     } else {
-      pageEntities = userRepository.findByStatusTrue(pageable);
+      pageEntities = userDao.findByStatusTrue(pageable);
     }
 
-    final java.util.List<User> result = new java.util.ArrayList<>();
-    for (final UserEntity e : pageEntities.getContent()) {
-      result.add(mapper.toProto(e));
-    }
+    final List<UserEntity> result = pageEntities.getContent();
+
+    final List<UserEntity> userWithAddress = result.stream()
+        .map(this::addAddressesToUser)
+        .collect(Collectors.toList());
     
-    final Page<User> userPage = new org.springframework.data.domain.PageImpl<>(result, pageable, pageEntities.getTotalElements());
-    
-    // Cache the entity page for future requests (not the proto page) to avoid serialization issues
+    final Page<UserEntity> userPage = new PageImpl<>(userWithAddress, pageable, pageEntities.getTotalElements());
+
     cacheService.cacheUserList(cacheKey, userPage);
     
     return userPage;
@@ -268,122 +255,117 @@ public class UserServiceImpl implements IUserService {
 
   @Override
   @Transactional
-  public Address addAddressToUser(final String userId, final Address address) {
-    if (userId == null) {
+  public AddressEntity addAddressToUser(final AddAddressToUserRequest request) {
+    if (request.getUserId() == null) {
       throw new IllegalArgumentException("userId cannot be null");
     }
     
-    // Get auth context from interceptor
-    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
-    if (auth == null) {
-      throw new IllegalArgumentException("Missing/invalid token");
-    }
-    
-    // Authorization: only same user or admin/super_admin can add addresses
-    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
-    if (!allowed && !userId.equals(auth.getUserId())) {
-      throw new IllegalArgumentException("Forbidden");
-    }
+    final String userId = request.getUserId();
+    final Address address = request.getAddress();
 
-    final UserEntity user = userRepository.findByUserIdAndStatusTrue(userId)
+    authService.authorizeUserAccess(userId);
+    
+    final UserEntity user = userDao.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
-            () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
+            () -> {
+
+                final var deletedUser = userDao.findByUserId(userId);
+                if (deletedUser.isPresent()) {
+                    return new NotFoundException("User has been deleted with userId: " + userId);
+                } else {
+                    return new NotFoundException("User not found with userId: " + userId);
+                }
+            }
         );
-    final AddressEntity entity = mapper.toEntity(address);
+    final AddressEntity entity = protoMapper.toEntity(address);
     entity.setUser(user);
-    final AddressEntity saved = addressRepository.save(entity);
-    final Address savedAddress = mapper.toProtoSafe(saved);
+    final AddressEntity saved = addressDao.save(entity);
+
+    final UserEntity updatedUser = addAddressesToUser(user);
+
+    cacheService.cacheUser(userId, updatedUser);
+
+    cacheService.cacheAddress(saved.getId().toString(), saved);
+
+    cacheService.invalidateAllCachesForUser(userId);
     
-    // Update user cache with base user data (without addresses) to avoid serialization issues
-    cacheService.cacheUser(userId, mapper.toProto(user));
-    
-    // Invalidate address list caches for this user
-    cacheService.invalidateAddressListCachesForUser(userId);
-    
-    return savedAddress;
+    return saved;
   }
 
   @Override
   @Transactional(readOnly = true)
-  public java.util.List<Address> listAddressesByUser(final String userId) {
-    if (userId == null) {
+  public List<AddressEntity> listAddressesByUser(final ListAddressesByUserRequest request) {
+    if (request.getUserId() == null) {
       throw new IllegalArgumentException("userId cannot be null");
     }
     
-    // Get auth context from interceptor
-    final AuthContext auth = AuthServerInterceptor.AUTH_CTX_KEY.get();
-    if (auth == null) {
-      throw new IllegalArgumentException("Missing/invalid token");
-    }
-    
-    // Authorization: only same user or admin/super_admin can list addresses
-    final boolean allowed = "ADMIN".equals(auth.getRole()) || "SUPER_ADMIN".equals(auth.getRole());
-    if (!allowed && !userId.equals(auth.getUserId())) {
-      throw new IllegalArgumentException("Forbidden");
-    }
+    final String userId = request.getUserId();
 
-    // Try to get from cache first
-    String cacheKey = buildAddressListCacheKey(userId);
-    java.util.List<Address> cachedAddresses = cacheService.getCachedAddressList(cacheKey);
+    authService.authorizeUserAccess(userId);
+
+    String cacheKey = cacheKeyUtil.buildAddressListCacheKey(userId);
+    List<AddressEntity> cachedAddresses = cacheService.getCachedAddressList(cacheKey);
     if (cachedAddresses != null) {
-      logger.debug("Cache hit for address list with key: {}", cacheKey);
+      log.debug("Cache hit for address list with key: {}", cacheKey);
       return cachedAddresses;
     }
 
-    logger.debug("Cache miss for address list with key: {}, fetching from database", cacheKey);
+    log.debug("Cache miss for address list with key: {}, fetching from database", cacheKey);
 
-    final UserEntity user = userRepository.findByUserIdAndStatusTrue(userId)
+    final UserEntity user = userDao.findByUserIdAndStatusTrue(userId)
         .orElseThrow(
-            () -> new NotFoundException("User not found or has been deleted with userId: " + userId)
+            () -> {
+                final var deletedUser = userDao.findByUserId(userId);
+                if (deletedUser.isPresent()) {
+                    return new NotFoundException("User has been deleted with userId: " + userId);
+                } else {
+                    return new NotFoundException("User not found with userId: " + userId);
+                }
+            }
         );
-    final java.util.List<AddressEntity> entities = addressRepository.findByUserAndStatusTrue(user);
-    final java.util.List<Address> result = new java.util.ArrayList<>();
-    for (final AddressEntity e : entities) {
-      result.add(mapper.toProtoSafe(e));
-    }
+    final List<AddressEntity> entities = addressDao.findByUserAndStatusTrue(user);
+
+    cacheService.cacheAddressList(cacheKey, entities);
     
-    // Cache the result for future requests
-    cacheService.cacheAddressList(cacheKey, result);
-    
-    return result;
+    return entities;
   }
+
+
 
   /**
-   * Build cache key for address list based on user
+   * Add addresses to user entity.
+   * Loads addresses from the database and sets them on the user entity.
+   * Ensures addresses are always mutable lists for proper proto mapping.
+   * 
+   * @param entity the user entity to add addresses to.
+   * @return the user entity with addresses loaded as mutable lists
    */
-  private String buildAddressListCacheKey(String userId) {
-    return "user:" + userId + ":addresses";
-  }
-
-  @Override
-  @Transactional(readOnly = true)
-  public LoginResponse login(final LoginRequest request) {
-    LoginRequestValidator.validate(request);
-    final UserEntity user = userRepository.findByEmailHash(com.nuclei.user.util.HashUtil.sha256Hex(request.getEmail()))
-        .orElseThrow(() -> new NotFoundException("Invalid credentials"));
-    if (!PasswordHashUtil.matches(request.getPassword(), user.getPasswordHash())) {
-      throw new NotFoundException("Invalid credentials");
+  private UserEntity addAddressesToUser(final UserEntity entity) {
+    if (entity == null) {
+      return null;
     }
     
-    // Cache the base user (without addresses) after successful login to avoid serialization issues
-    cacheService.cacheUser(user.getUserId(), mapper.toProto(user));
+    try {
+      log.debug("Loading addresses for user: {}", entity.getUserId());
+
+      List<AddressEntity> addresses = addressDao.findByUserAndStatusTrue(entity);
+      
+      log.debug("Found {} addresses for user: {}", addresses.size(), entity.getUserId());
+
+      if (addresses == null) {
+        addresses = new ArrayList<>();
+      } else if (!(addresses instanceof ArrayList)) {
+        addresses = new ArrayList<>(addresses);
+      }
+      
+      entity.setAddresses(addresses);
+      log.debug("Successfully loaded {} addresses for user: {}", addresses.size(), entity.getUserId());
+    } catch (Exception e) {
+      log.error("Failed to load addresses for user: {} - continuing without addresses", entity.getUserId(), e);
+      entity.setAddresses(new ArrayList<>());
+    }
     
-    final String token = JwtUtil.generateToken(user.getEmail(), user.getRole(), user.getUserId());
-    return LoginResponse.newBuilder()
-        .setAccessToken(token)
-        .setUserId(user.getUserId())
-        .build();
+    return entity;
   }
 
-  private User enrichWithAddresses(final User userProto, final UserEntity entity) {
-    final java.util.List<AddressEntity> addrEntities = addressRepository.findByUserAndStatusTrue(entity);
-    if (addrEntities == null || addrEntities.isEmpty()) {
-      return userProto;
-    }
-    final User.Builder builder = userProto.toBuilder();
-    for (final AddressEntity ae : addrEntities) {
-      builder.addAddresses(mapper.toProtoSafe(ae));
-    }
-    return builder.build();
-  }
 }

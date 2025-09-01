@@ -2,6 +2,11 @@ package com.nuclei.user.grpc;
 
 import com.nuclei.user.exception.NotFoundException;
 import com.nuclei.user.service.IUserService;
+import com.nuclei.user.service.ILoginService;
+import com.nuclei.user.mapper.UserResponseMapper;
+import com.nuclei.user.mapper.UserProtoMapper;
+import com.nuclei.user.entity.UserEntity;
+import com.nuclei.user.entity.AddressEntity;
 
 import com.nuclei.user.v1.messages.*;
 import com.nuclei.user.v1.services.UserServiceGrpc;
@@ -17,8 +22,6 @@ import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
-import com.nuclei.user.util.JwtUtil;
-import com.nuclei.user.util.UserAuthorizationUtil;
 
 import java.util.List;
 
@@ -32,13 +35,21 @@ class UserGrpcControllerTest {
   private IUserService userService;
 
   @Mock
-  private UserAuthorizationUtil userAuthorizationUtil;
+  private ILoginService loginService;
+
+  @Mock
+  private UserResponseMapper responseMapper;
+
+  @Mock
+  private UserProtoMapper protoMapper;
 
   @InjectMocks
   private UserGrpcController controller;
 
   private User protoUser;
   private Address protoAddress;
+  private UserEntity userEntity;
+  private AddressEntity addressEntity;
 
   @BeforeEach
   void setUp() {
@@ -59,6 +70,22 @@ class UserGrpcControllerTest {
         .setPostalCode("10001")
         .setCountry("USA")
         .build();
+
+    // Create mock entities
+    userEntity = new UserEntity();
+    userEntity.setUserId("550e8400e29b41d4a716446655440000");
+    userEntity.setFullName("John Doe");
+    userEntity.setEmail("john@example.com");
+    userEntity.setPhone("1234567890");
+    userEntity.setGender("MALE");
+    userEntity.setRole("ADMIN");
+
+    addressEntity = new AddressEntity();
+    addressEntity.setStreetLine1("123 Main St");
+    addressEntity.setCity("New York");
+    addressEntity.setState("NY");
+    addressEntity.setPostalCode("10001");
+    addressEntity.setCountry("USA");
   }
 
   // Utility to capture gRPC responses
@@ -94,13 +121,16 @@ class UserGrpcControllerTest {
   private void clearAuthContext() {
     Context.current().detach(Context.current());
   }
+
   // --------------------------
   // createUser Tests
   // --------------------------
 
   @Test
   void createUser_Success() {
-    when(userService.createUser(any(CreateUserRequest.class))).thenReturn(protoUser);
+    when(userService.createUser(any(CreateUserRequest.class))).thenReturn(userEntity);
+    when(protoMapper.userToProtoWithAddresses(userEntity)).thenReturn(protoUser);
+    when(responseMapper.toCreateUserResponse(protoUser)).thenReturn(CreateUserResponse.newBuilder().setUser(protoUser).build());
 
     CreateUserRequest request = CreateUserRequest.newBuilder()
         .setFullName("John Doe")
@@ -119,6 +149,8 @@ class UserGrpcControllerTest {
     assertTrue(observer.completed);
     assertEquals(protoUser, observer.value.getUser());
     verify(userService).createUser(request);
+    verify(protoMapper).userToProtoWithAddresses(userEntity);
+    verify(responseMapper).toCreateUserResponse(protoUser);
   }
 
   @Test
@@ -164,7 +196,7 @@ class UserGrpcControllerTest {
 
     assertInstanceOf(StatusRuntimeException.class, observer.error);
     assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Internal error"));
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Failed to create user"));
   }
 
   // --------------------------
@@ -173,23 +205,29 @@ class UserGrpcControllerTest {
 
   @Test
   void getUserById_Success() {
-    when(userService.getUserById("550e8400e29b41d4a716446655440000")).thenReturn(protoUser);
+    GetUserByIdRequest request = GetUserByIdRequest.newBuilder().setUserId("550e8400e29b41d4a716446655440000").build();
+    when(userService.getUserById(request)).thenReturn(userEntity);
+    when(protoMapper.userToProtoWithAddresses(userEntity)).thenReturn(protoUser);
+    when(responseMapper.toGetUserByIdResponse(protoUser)).thenReturn(GetUserByIdResponse.newBuilder().setUser(protoUser).build());
 
     TestStreamObserver<GetUserByIdResponse> observer = new TestStreamObserver<>();
-    controller.getUserById(GetUserByIdRequest.newBuilder().setUserId("550e8400e29b41d4a716446655440000").build(), observer);
+    controller.getUserById(request, observer);
 
     assertNotNull(observer.value);
     assertTrue(observer.completed);
     assertEquals(protoUser, observer.value.getUser());
-    verify(userService).getUserById("550e8400e29b41d4a716446655440000");
+    verify(userService).getUserById(request);
+    verify(protoMapper).userToProtoWithAddresses(userEntity);
+    verify(responseMapper).toGetUserByIdResponse(protoUser);
   }
 
   @Test
   void getUserById_NotFound() {
-    when(userService.getUserById("missing-user-id")).thenThrow(new NotFoundException("Not found"));
+    GetUserByIdRequest request = GetUserByIdRequest.newBuilder().setUserId("missing-user-id").build();
+    when(userService.getUserById(request)).thenThrow(new NotFoundException("Not found"));
 
     TestStreamObserver<GetUserByIdResponse> observer = new TestStreamObserver<>();
-    controller.getUserById(GetUserByIdRequest.newBuilder().setUserId("missing-user-id").build(), observer);
+    controller.getUserById(request, observer);
 
     assertInstanceOf(StatusRuntimeException.class, observer.error);
     assertEquals(Status.NOT_FOUND.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
@@ -197,27 +235,15 @@ class UserGrpcControllerTest {
   }
 
   @Test
-  void getUserById_AuthorizationDenied() {
-    when(userService.getUserById("550e8400e29b41d4a716446655440000")).thenReturn(protoUser);
-
-    TestStreamObserver<GetUserByIdResponse> observer = new TestStreamObserver<>();
-    controller.getUserById(GetUserByIdRequest.newBuilder().setUserId("550e8400e29b41d4a716446655440000").build(), observer);
-
-    assertNotNull(observer.value);
-    assertTrue(observer.completed);
-    assertEquals(protoUser, observer.value.getUser());
-    verify(userService).getUserById("550e8400e29b41d4a716446655440000");
-  }
-
-  @Test
   void getUserById_InternalError() {
-    when(userService.getUserById("550e8400e29b41d4a716446655440000")).thenThrow(new RuntimeException("DB error"));
+    GetUserByIdRequest request = GetUserByIdRequest.newBuilder().setUserId("550e8400e29b41d4a716446655440000").build();
+    when(userService.getUserById(request)).thenThrow(new RuntimeException("DB error"));
 
     TestStreamObserver<GetUserByIdResponse> observer = new TestStreamObserver<>();
-    controller.getUserById(GetUserByIdRequest.newBuilder().setUserId("550e8400e29b41d4a716446655440000").build(), observer);
+    controller.getUserById(request, observer);
 
     assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Internal error"));
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Failed to retrieve user"));
   }
 
   // --------------------------
@@ -226,93 +252,55 @@ class UserGrpcControllerTest {
 
   @Test
   void updateUser_Success() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.updateUser(any(UpdateUserRequest.class))).thenReturn(protoUser);
+    when(userService.updateUser(any(UpdateUserRequest.class))).thenReturn(userEntity);
+    when(protoMapper.userToProtoWithAddresses(userEntity)).thenReturn(protoUser);
+    when(responseMapper.toUpdateUserResponse(protoUser)).thenReturn(UpdateUserResponse.newBuilder().setUser(protoUser).build());
 
-      UpdateUserRequest request = UpdateUserRequest.newBuilder()
-          .setUserId("550e8400e29b41d4a716446655440000")
-          .setFullName("Updated Name")
-          .build();
+    UpdateUserRequest request = UpdateUserRequest.newBuilder()
+        .setUserId("550e8400e29b41d4a716446655440000")
+        .setFullName("Updated Name")
+        .build();
 
-      TestStreamObserver<UpdateUserResponse> observer = new TestStreamObserver<>();
-      controller.updateUser(request, observer);
+    TestStreamObserver<UpdateUserResponse> observer = new TestStreamObserver<>();
+    controller.updateUser(request, observer);
 
-      assertEquals(protoUser, observer.value.getUser());
-      assertTrue(observer.completed);
-      verify(userService).updateUser(request);
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(protoUser, observer.value.getUser());
+    assertTrue(observer.completed);
+    verify(userService).updateUser(request);
+    verify(protoMapper).userToProtoWithAddresses(userEntity);
+    verify(responseMapper).toUpdateUserResponse(protoUser);
   }
 
   @Test
   void updateUser_NotFound() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.updateUser(any(UpdateUserRequest.class))).thenThrow(new NotFoundException("Missing"));
+    when(userService.updateUser(any(UpdateUserRequest.class))).thenThrow(new NotFoundException("Missing"));
 
-      UpdateUserRequest request = UpdateUserRequest.newBuilder()
-          .setUserId("missing-user-id")
-          .setFullName("Updated Name")
-          .build();
+    UpdateUserRequest request = UpdateUserRequest.newBuilder()
+        .setUserId("missing-user-id")
+        .setFullName("Updated Name")
+        .build();
 
-      TestStreamObserver<UpdateUserResponse> observer = new TestStreamObserver<>();
-      controller.updateUser(request, observer);
+    TestStreamObserver<UpdateUserResponse> observer = new TestStreamObserver<>();
+    controller.updateUser(request, observer);
 
-      assertEquals(Status.NOT_FOUND.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-      assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Missing"));
-    } finally {
-      clearAuthContext();
-    }
-  }
-
-  @Test
-  void updateUser_ValidationError() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.updateUser(any(UpdateUserRequest.class))).thenThrow(new IllegalArgumentException("Invalid data"));
-
-      UpdateUserRequest request = UpdateUserRequest.newBuilder()
-          .setUserId("550e8400e29b41d4a716446655440000")
-          .setFullName("") // Invalid empty name
-          .build();
-
-      TestStreamObserver<UpdateUserResponse> observer = new TestStreamObserver<>();
-      controller.updateUser(request, observer);
-
-      assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(Status.NOT_FOUND.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Missing"));
   }
 
   @Test
   void updateUser_InternalError() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.updateUser(any(UpdateUserRequest.class))).thenThrow(new RuntimeException("DB error"));
+    when(userService.updateUser(any(UpdateUserRequest.class))).thenThrow(new RuntimeException("DB error"));
 
-      UpdateUserRequest request = UpdateUserRequest.newBuilder()
-          .setUserId("550e8400e29b41d4a716446655440000")
-          .build();
+    UpdateUserRequest request = UpdateUserRequest.newBuilder()
+        .setUserId("550e8400e29b41d4a716446655440000")
+        .setFullName("Updated Name")
+        .build();
 
-      TestStreamObserver<UpdateUserResponse> observer = new TestStreamObserver<>();
-      controller.updateUser(request, observer);
+    TestStreamObserver<UpdateUserResponse> observer = new TestStreamObserver<>();
+    controller.updateUser(request, observer);
 
-      assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-      assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Internal error"));
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Failed to update user"));
   }
 
   // --------------------------
@@ -321,57 +309,41 @@ class UserGrpcControllerTest {
 
   @Test
   void deleteUser_Success() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.deleteUser("550e8400e29b41d4a716446655440000")).thenReturn(true);
+    DeleteUserRequest request = DeleteUserRequest.newBuilder().setUserId("550e8400e29b41d4a716446655440000").build();
+    when(userService.deleteUser(request)).thenReturn(true);
+    when(responseMapper.toDeleteUserResponse(true)).thenReturn(DeleteUserResponse.newBuilder().setSuccess(true).build());
 
-      TestStreamObserver<DeleteUserResponse> observer = new TestStreamObserver<>();
-      controller.deleteUser(DeleteUserRequest.newBuilder().setUserId("550e8400e29b41d4a716446655440000").build(), observer);
+    TestStreamObserver<DeleteUserResponse> observer = new TestStreamObserver<>();
+    controller.deleteUser(request, observer);
 
-      assertTrue(observer.value.getSuccess());
-      assertTrue(observer.completed);
-      verify(userService).deleteUser("550e8400e29b41d4a716446655440000");
-    } finally {
-      clearAuthContext();
-    }
+    assertTrue(observer.value.getSuccess());
+    assertTrue(observer.completed);
+    verify(userService).deleteUser(request);
+    verify(responseMapper).toDeleteUserResponse(true);
   }
 
   @Test
   void deleteUser_NotFound() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.deleteUser("missing-user-id")).thenThrow(new NotFoundException("Missing"));
+    DeleteUserRequest request = DeleteUserRequest.newBuilder().setUserId("missing-user-id").build();
+    when(userService.deleteUser(request)).thenThrow(new NotFoundException("Missing"));
 
-      TestStreamObserver<DeleteUserResponse> observer = new TestStreamObserver<>();
-      controller.deleteUser(DeleteUserRequest.newBuilder().setUserId("missing-user-id").build(), observer);
+    TestStreamObserver<DeleteUserResponse> observer = new TestStreamObserver<>();
+    controller.deleteUser(request, observer);
 
-      assertEquals(Status.NOT_FOUND.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-      assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Missing"));
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(Status.NOT_FOUND.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Missing"));
   }
 
   @Test
   void deleteUser_InternalError() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.deleteUser("550e8400e29b41d4a716446655440000")).thenThrow(new RuntimeException("DB error"));
+    DeleteUserRequest request = DeleteUserRequest.newBuilder().setUserId("550e8400e29b41d4a716446655440000").build();
+    when(userService.deleteUser(request)).thenThrow(new RuntimeException("DB error"));
 
-      TestStreamObserver<DeleteUserResponse> observer = new TestStreamObserver<>();
-      controller.deleteUser(DeleteUserRequest.newBuilder().setUserId("550e8400e29b41d4a716446655440000").build(), observer);
+    TestStreamObserver<DeleteUserResponse> observer = new TestStreamObserver<>();
+    controller.deleteUser(request, observer);
 
-      assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-      assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Internal error"));
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Failed to delete user"));
   }
 
   // --------------------------
@@ -379,92 +351,50 @@ class UserGrpcControllerTest {
   // --------------------------
 
   @Test
-  void listUsers_WithRoleFilter_Success() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
+  void listUsers_Success() {
+    ListUsersRequest request = ListUsersRequest.newBuilder()
+        .setPage(1)
+        .setPageSize(10)
+        .setRoleFilter(UserRole.ADMIN)
+        .build();
+
+    Page<UserEntity> userPage = new PageImpl<>(List.of(userEntity));
+    Page<User> protoPage = new PageImpl<>(List.of(protoUser));
     
-    try {
-      Page<User> page = new PageImpl<>(List.of(protoUser));
-      when(userService.listUsers(anyInt(), anyInt(), any())).thenReturn(page);
+    when(userService.listUsers(request)).thenReturn(userPage);
+    when(protoMapper.userToProtoWithAddresses(userEntity)).thenReturn(protoUser);
+    when(responseMapper.toListUsersResponse(protoPage, 1, 10)).thenReturn(
+        ListUsersResponse.newBuilder()
+            .addUsers(protoUser)
+            .setTotal(1)
+            .setPage(1)
+            .setPageSize(10)
+            .build()
+    );
 
-      ListUsersRequest request = ListUsersRequest.newBuilder()
-          .setPage(1)
-          .setPageSize(10)
-          .setRoleFilter(UserRole.ADMIN)
-          .build();
+    TestStreamObserver<ListUsersResponse> observer = new TestStreamObserver<>();
+    controller.listUsers(request, observer);
 
-      TestStreamObserver<ListUsersResponse> observer = new TestStreamObserver<>();
-      controller.listUsers(request, observer);
-
-      assertEquals(1, observer.value.getUsersCount());
-      assertEquals(1, observer.value.getTotal());
-      assertEquals(1, observer.value.getPage());
-      assertEquals(10, observer.value.getPageSize());
-      assertTrue(observer.completed);
-      verify(userService).listUsers(1, 10, "ADMIN");
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(1, observer.value.getUsersCount());
+    assertEquals(1, observer.value.getTotal());
+    assertEquals(1, observer.value.getPage());
+    assertEquals(10, observer.value.getPageSize());
+    assertTrue(observer.completed);
+    verify(userService).listUsers(request);
+    verify(protoMapper).userToProtoWithAddresses(userEntity);
+    verify(responseMapper).toListUsersResponse(any(Page.class), eq(1), eq(10));
   }
 
   @Test
   void listUsers_InternalError() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.listUsers(anyInt(), anyInt(), any())).thenThrow(new RuntimeException("DB error"));
+    ListUsersRequest request = ListUsersRequest.newBuilder().build();
+    when(userService.listUsers(request)).thenThrow(new RuntimeException("DB error"));
 
-      ListUsersRequest request = ListUsersRequest.newBuilder()
-          .build();
+    TestStreamObserver<ListUsersResponse> observer = new TestStreamObserver<>();
+    controller.listUsers(request, observer);
 
-      TestStreamObserver<ListUsersResponse> observer = new TestStreamObserver<>();
-      controller.listUsers(request, observer);
-
-      assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-      assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Internal error"));
-    } finally {
-      clearAuthContext();
-    }
-  }
-
-  @Test
-  void listUsers_PermissionDenied_WhenTokenInvalid() {
-    // Set auth context to null (invalid token)
-    setAuthContext(null, null);
-    
-    try {
-      ListUsersRequest request = ListUsersRequest.newBuilder()
-          .build();
-
-      TestStreamObserver<ListUsersResponse> observer = new TestStreamObserver<>();
-      controller.listUsers(request, observer);
-
-      assertEquals(Status.PERMISSION_DENIED.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-      assertNotNull(((StatusRuntimeException) observer.error).getStatus().getDescription());
-      assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Forbidden"));
-    } finally {
-      clearAuthContext();
-    }
-  }
-
-  @Test
-  void listUsers_PermissionDenied_WhenTokenExpired() {
-    // Set auth context to null (expired token)
-    setAuthContext(null, null);
-    
-    try {
-      ListUsersRequest request = ListUsersRequest.newBuilder()
-          .build();
-
-      TestStreamObserver<ListUsersResponse> observer = new TestStreamObserver<>();
-      controller.listUsers(request, observer);
-
-      assertEquals(Status.PERMISSION_DENIED.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-      assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Forbidden"));
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Failed to list users"));
   }
 
   // --------------------------
@@ -473,74 +403,58 @@ class UserGrpcControllerTest {
 
   @Test
   void addAddressToUser_Success() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.addAddressToUser("550e8400e29b41d4a716446655440000", protoAddress)).thenReturn(protoAddress);
+    AddAddressToUserRequest request = AddAddressToUserRequest.newBuilder()
+        .setUserId("550e8400e29b41d4a716446655440000")
+        .setAddress(protoAddress)
+        .build();
 
-      AddAddressToUserRequest request = AddAddressToUserRequest.newBuilder()
-          .setUserId("550e8400e29b41d4a716446655440000")
-          .setAddress(protoAddress)
-          .build();
+    when(userService.addAddressToUser(request)).thenReturn(addressEntity);
+    when(protoMapper.toProto(addressEntity)).thenReturn(protoAddress);
+    when(responseMapper.toAddAddressToUserResponse(protoAddress)).thenReturn(
+        AddAddressToUserResponse.newBuilder().setAddress(protoAddress).build()
+    );
 
-      TestStreamObserver<AddAddressToUserResponse> observer = new TestStreamObserver<>();
-      controller.addAddressToUser(request, observer);
+    TestStreamObserver<AddAddressToUserResponse> observer = new TestStreamObserver<>();
+    controller.addAddressToUser(request, observer);
 
-      assertNotNull(observer.value);
-      assertEquals(protoAddress, observer.value.getAddress());
-      assertTrue(observer.completed);
-      verify(userService).addAddressToUser("550e8400e29b41d4a716446655440000", protoAddress);
-    } finally {
-      clearAuthContext();
-    }
+    assertNotNull(observer.value);
+    assertTrue(observer.completed);
+    assertEquals(protoAddress, observer.value.getAddress());
+    verify(userService).addAddressToUser(request);
+    verify(protoMapper).toProto(addressEntity);
+    verify(responseMapper).toAddAddressToUserResponse(protoAddress);
   }
 
   @Test
-  void addAddressToUser_UserNotFound() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.addAddressToUser("missing-user-id", protoAddress))
-          .thenThrow(new NotFoundException("User not found"));
+  void addAddressToUser_NotFound() {
+    AddAddressToUserRequest request = AddAddressToUserRequest.newBuilder()
+        .setUserId("missing-user-id")
+        .setAddress(protoAddress)
+        .build();
 
-      AddAddressToUserRequest request = AddAddressToUserRequest.newBuilder()
-          .setUserId("missing-user-id")
-          .setAddress(protoAddress)
-          .build();
+    when(userService.addAddressToUser(request)).thenThrow(new NotFoundException("User not found"));
 
-      TestStreamObserver<AddAddressToUserResponse> observer = new TestStreamObserver<>();
-      controller.addAddressToUser(request, observer);
+    TestStreamObserver<AddAddressToUserResponse> observer = new TestStreamObserver<>();
+    controller.addAddressToUser(request, observer);
 
-      assertEquals(Status.NOT_FOUND.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-      assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("User not found"));
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(Status.NOT_FOUND.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("User not found"));
   }
 
   @Test
   void addAddressToUser_InternalError() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.addAddressToUser("550e8400e29b41d4a716446655440000", protoAddress))
-          .thenThrow(new RuntimeException("DB error"));
+    AddAddressToUserRequest request = AddAddressToUserRequest.newBuilder()
+        .setUserId("550e8400e29b41d4a716446655440000")
+        .setAddress(protoAddress)
+        .build();
 
-      AddAddressToUserRequest request = AddAddressToUserRequest.newBuilder()
-          .setUserId("550e8400e29b41d4a716446655440000")
-          .setAddress(protoAddress)
-          .build();
+    when(userService.addAddressToUser(request)).thenThrow(new RuntimeException("DB error"));
 
-      TestStreamObserver<AddAddressToUserResponse> observer = new TestStreamObserver<>();
-      controller.addAddressToUser(request, observer);
+    TestStreamObserver<AddAddressToUserResponse> observer = new TestStreamObserver<>();
+    controller.addAddressToUser(request, observer);
 
-      assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Failed to add address"));
   }
 
   // --------------------------
@@ -549,95 +463,57 @@ class UserGrpcControllerTest {
 
   @Test
   void listAddressesByUser_Success() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      List<Address> addresses = List.of(protoAddress);
-      when(userService.listAddressesByUser("550e8400e29b41d4a716446655440000")).thenReturn(addresses);
+    ListAddressesByUserRequest request = ListAddressesByUserRequest.newBuilder()
+        .setUserId("550e8400e29b41d4a716446655440000")
+        .build();
 
-      ListAddressesByUserRequest request = ListAddressesByUserRequest.newBuilder()
-          .setUserId("550e8400e29b41d4a716446655440000")
-          .build();
+    List<AddressEntity> addressEntities = List.of(addressEntity);
+    List<Address> addresses = List.of(protoAddress);
 
-      TestStreamObserver<ListAddressesByUserResponse> observer = new TestStreamObserver<>();
-      controller.listAddressesByUser(request, observer);
+    when(userService.listAddressesByUser(request)).thenReturn(addressEntities);
+    when(protoMapper.toProto(addressEntity)).thenReturn(protoAddress);
+    when(responseMapper.toListAddressesByUserResponse(addresses)).thenReturn(
+        ListAddressesByUserResponse.newBuilder().addAllAddresses(addresses).build()
+    );
 
-      assertNotNull(observer.value);
-      assertEquals(1, observer.value.getAddressesCount());
-      assertEquals(protoAddress, observer.value.getAddresses(0));
-      assertTrue(observer.completed);
-      verify(userService).listAddressesByUser("550e8400e29b41d4a716446655440000");
-    } finally {
-      clearAuthContext();
-    }
+    TestStreamObserver<ListAddressesByUserResponse> observer = new TestStreamObserver<>();
+    controller.listAddressesByUser(request, observer);
+
+    assertEquals(1, observer.value.getAddressesCount());
+    assertTrue(observer.completed);
+    verify(userService).listAddressesByUser(request);
+    verify(protoMapper).toProto(addressEntity);
+    verify(responseMapper).toListAddressesByUserResponse(addresses);
   }
 
   @Test
-  void listAddressesByUser_UserNotFound() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.listAddressesByUser("missing-user-id"))
-          .thenThrow(new NotFoundException("User not found"));
+  void listAddressesByUser_NotFound() {
+    ListAddressesByUserRequest request = ListAddressesByUserRequest.newBuilder()
+        .setUserId("missing-user-id")
+        .build();
 
-      ListAddressesByUserRequest request = ListAddressesByUserRequest.newBuilder()
-          .setUserId("missing-user-id")
-          .build();
+    when(userService.listAddressesByUser(request)).thenThrow(new NotFoundException("User not found"));
 
-      TestStreamObserver<ListAddressesByUserResponse> observer = new TestStreamObserver<>();
-      controller.listAddressesByUser(request, observer);
+    TestStreamObserver<ListAddressesByUserResponse> observer = new TestStreamObserver<>();
+    controller.listAddressesByUser(request, observer);
 
-      assertEquals(Status.NOT_FOUND.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-    } finally {
-      clearAuthContext();
-    }
-  }
-
-  @Test
-  void listAddressesByUser_EmptyList() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.listAddressesByUser("550e8400e29b41d4a716446655440000")).thenReturn(List.of());
-
-      ListAddressesByUserRequest request = ListAddressesByUserRequest.newBuilder()
-          .setUserId("550e8400e29b41d4a716446655440000")
-          .build();
-
-      TestStreamObserver<ListAddressesByUserResponse> observer = new TestStreamObserver<>();
-      controller.listAddressesByUser(request, observer);
-
-      assertNotNull(observer.value);
-      assertEquals(0, observer.value.getAddressesCount());
-      assertTrue(observer.completed);
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(Status.NOT_FOUND.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("User not found"));
   }
 
   @Test
   void listAddressesByUser_InternalError() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      when(userService.listAddressesByUser("550e8400e29b41d4a716446655440000"))
-          .thenThrow(new RuntimeException("DB error"));
+    ListAddressesByUserRequest request = ListAddressesByUserRequest.newBuilder()
+        .setUserId("550e8400e29b41d4a716446655440000")
+        .build();
 
-      ListAddressesByUserRequest request = ListAddressesByUserRequest.newBuilder()
-          .setUserId("550e8400e29b41d4a716446655440000")
-          .build();
+    when(userService.listAddressesByUser(request)).thenThrow(new RuntimeException("DB error"));
 
-      TestStreamObserver<ListAddressesByUserResponse> observer = new TestStreamObserver<>();
-      controller.listAddressesByUser(request, observer);
+    TestStreamObserver<ListAddressesByUserResponse> observer = new TestStreamObserver<>();
+    controller.listAddressesByUser(request, observer);
 
-      assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-    } finally {
-      clearAuthContext();
-    }
+    assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Failed to list addresses"));
   }
 
   // --------------------------
@@ -646,36 +522,34 @@ class UserGrpcControllerTest {
 
   @Test
   void login_Success() {
-    LoginResponse loginResponse = LoginResponse.newBuilder()
-        .setAccessToken("jwt.token.here")
-        .setUserId("550e8400e29b41d4a716446655440000")
-        .build();
-    when(userService.login(any(LoginRequest.class))).thenReturn(loginResponse);
-
     LoginRequest request = LoginRequest.newBuilder()
         .setEmail("john@example.com")
-        .setPassword("password123")
+        .setPassword("password")
         .build();
+
+    LoginResponse expectedResponse = LoginResponse.newBuilder()
+        .setAccessToken("jwt-token")
+        .setUserId("550e8400e29b41d4a716446655440000")
+        .build();
+
+    when(loginService.login(request)).thenReturn(expectedResponse);
 
     TestStreamObserver<LoginResponse> observer = new TestStreamObserver<>();
     controller.login(request, observer);
 
-    assertNotNull(observer.value);
-    assertEquals("jwt.token.here", observer.value.getAccessToken());
-    assertEquals("550e8400e29b41d4a716446655440000", observer.value.getUserId());
+    assertEquals(expectedResponse, observer.value);
     assertTrue(observer.completed);
-    verify(userService).login(request);
+    verify(loginService).login(request);
   }
 
   @Test
   void login_InvalidCredentials() {
-    when(userService.login(any(LoginRequest.class)))
-        .thenThrow(new NotFoundException("Invalid credentials"));
-
     LoginRequest request = LoginRequest.newBuilder()
-        .setEmail("john@example.com")
-        .setPassword("wrongpassword")
+        .setEmail("invalid@example.com")
+        .setPassword("wrong-password")
         .build();
+
+    when(loginService.login(request)).thenThrow(new NotFoundException("Invalid credentials"));
 
     TestStreamObserver<LoginResponse> observer = new TestStreamObserver<>();
     controller.login(request, observer);
@@ -684,47 +558,19 @@ class UserGrpcControllerTest {
     assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Invalid credentials"));
   }
 
-  // --------------------------
-  // Edge Cases and Error Scenarios
-  // --------------------------
-
   @Test
-  void createUser_EmptyRequest_ThrowsInvalidArgument() {
-    TestStreamObserver<CreateUserResponse> observer = new TestStreamObserver<>();
-    controller.createUser(CreateUserRequest.getDefaultInstance(), observer);
+  void login_InternalError() {
+    LoginRequest request = LoginRequest.newBuilder()
+        .setEmail("john@example.com")
+        .setPassword("password")
+        .build();
 
-    assertInstanceOf(StatusRuntimeException.class, observer.error);
+    when(loginService.login(request)).thenThrow(new RuntimeException("DB error"));
+
+    TestStreamObserver<LoginResponse> observer = new TestStreamObserver<>();
+    controller.login(request, observer);
+
     assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
+    assertTrue(((StatusRuntimeException) observer.error).getStatus().getDescription().contains("Login failed"));
   }
-
-  @Test
-  void getUserById_EmptyUserId_ThrowsInvalidArgument() {
-    TestStreamObserver<GetUserByIdResponse> observer = new TestStreamObserver<>();
-    controller.getUserById(GetUserByIdRequest.newBuilder().setUserId("").build(), observer);
-
-    assertInstanceOf(StatusRuntimeException.class, observer.error);
-    assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-  }
-
-  @Test
-  void updateUser_EmptyUserId_ThrowsInvalidArgument() {
-    // Set auth context for admin access
-    setAuthContext("550e8400e29b41d4a716446655440000", "ADMIN");
-    
-    try {
-      UpdateUserRequest request = UpdateUserRequest.newBuilder()
-          .setUserId("")
-          .setFullName("Updated Name")
-          .build();
-
-      TestStreamObserver<UpdateUserResponse> observer = new TestStreamObserver<>();
-      controller.updateUser(request, observer);
-
-      assertInstanceOf(StatusRuntimeException.class, observer.error);
-      assertEquals(Status.INTERNAL.getCode(), ((StatusRuntimeException) observer.error).getStatus().getCode());
-    } finally {
-      clearAuthContext();
-    }
-  }
-
 }

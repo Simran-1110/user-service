@@ -1,28 +1,30 @@
 package com.nuclei.user.service;
 
-import com.nuclei.user.v1.messages.User;
-import com.nuclei.user.v1.messages.Address;
-import com.nuclei.user.v1.messages.LoginRequest;
-import com.nuclei.user.v1.messages.LoginResponse;
 import com.nuclei.user.v1.messages.CreateUserRequest;
 import com.nuclei.user.v1.messages.UpdateUserRequest;
+import com.nuclei.user.v1.messages.GetUserByIdRequest;
+import com.nuclei.user.v1.messages.DeleteUserRequest;
+import com.nuclei.user.v1.messages.ListUsersRequest;
+import com.nuclei.user.v1.messages.AddAddressToUserRequest;
+import com.nuclei.user.v1.messages.ListAddressesByUserRequest;
+import com.nuclei.user.entity.UserEntity;
+import com.nuclei.user.entity.AddressEntity;
 import org.springframework.data.domain.Page;
+import java.util.List;
 
 public interface IUserService {
 
-  User createUser(CreateUserRequest request);
+  UserEntity createUser(CreateUserRequest request);
 
-  User getUserById(String userId);
+  UserEntity getUserById(GetUserByIdRequest request);
 
-  User updateUser(UpdateUserRequest request);
+  UserEntity updateUser(UpdateUserRequest request);
 
-  boolean deleteUser(String userId);
+  boolean deleteUser(DeleteUserRequest request);
 
-  Page<User> listUsers(int page, int pageSize, String roleFilter);
+  Page<UserEntity> listUsers(ListUsersRequest request);
 
-  Address addAddressToUser(String userId, Address address);
+  AddressEntity addAddressToUser(AddAddressToUserRequest request);
 
-  java.util.List<Address> listAddressesByUser(String userId);
-
-  LoginResponse login(LoginRequest request);
+  List<AddressEntity> listAddressesByUser(ListAddressesByUserRequest request);
 }

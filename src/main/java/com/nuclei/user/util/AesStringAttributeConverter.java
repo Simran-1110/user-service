@@ -11,7 +11,7 @@ public class AesStringAttributeConverter implements AttributeConverter<String, S
     if (attribute == null || attribute.isEmpty()) {
       return attribute;
     }
-    return AesEncryptor.encrypt(attribute);
+    return SecurityUtils.encryptAes(attribute);
   }
 
   @Override
@@ -20,7 +20,7 @@ public class AesStringAttributeConverter implements AttributeConverter<String, S
       return dbData;
     }
     try {
-      return AesEncryptor.decrypt(dbData);
+      return SecurityUtils.decryptAes(dbData);
     } catch (Exception ex) {
       return dbData;
     }

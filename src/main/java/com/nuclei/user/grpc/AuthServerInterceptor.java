@@ -1,6 +1,6 @@
 package com.nuclei.user.grpc;
 
-import com.nuclei.user.util.JwtUtil;
+import com.nuclei.user.util.SecurityUtils;
 import io.grpc.*;
 import lombok.extern.slf4j.Slf4j;
 
@@ -16,17 +16,16 @@ public class AuthServerInterceptor implements ServerInterceptor {
       final ServerCallHandler<ReqT, RespT> next
   ) {
     final String authHeader = headers.get(AUTH_HEADER);
-    log.info("interceptCall: authHeader={}", authHeader);
+    log.debug("Processing authentication request");
     AuthContext auth = null;
     if (authHeader != null && authHeader.toLowerCase().startsWith("bearer ")) {
       final String token = authHeader.substring(7);
       try {
-        final var claims = JwtUtil.parseClaims(token);
-        final String email = claims.getSubject();
+        final var claims = SecurityUtils.parseJwtClaims(token);
         final String role = claims.get("role", String.class);
         final String userId = claims.get("userId", String.class);
 
-        log.info("Parsed claims: email={}, role={}, userId={}", email, role, userId);
+        log.debug("Authentication successful for user");
         auth = new AuthContext(userId, role);
       } catch (Exception ignore) {
         auth = null;

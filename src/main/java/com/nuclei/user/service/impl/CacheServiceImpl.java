@@ -2,67 +2,59 @@ package com.nuclei.user.service.impl;
 
 import com.nuclei.user.entity.UserEntity;
 import com.nuclei.user.entity.AddressEntity;
-import com.nuclei.user.v1.messages.User;
-import com.nuclei.user.v1.messages.Address;
 import com.nuclei.user.util.RedisCacheUtil;
-import com.nuclei.user.mapper.UserProtoMapper;
+import com.nuclei.user.util.CacheKeyUtil;
 import com.nuclei.user.service.ICacheService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.ArrayList;
 
 @Service
 public class CacheServiceImpl implements ICacheService {
 
     private static final Logger logger = LoggerFactory.getLogger(CacheServiceImpl.class);
 
-    @Autowired
-    private RedisCacheUtil redisCacheUtil;
+    private final RedisCacheUtil redisCacheUtil;
+    private final String cacheType;
+    private final CacheKeyUtil cacheKeyUtil;
 
-    @Autowired
-    private UserProtoMapper mapper;
-
-    @Value("${spring.cache.type}")
-    private String cacheType;
-
-    @Value("${spring.cache.redis.use-key-prefix:true}")
-    private boolean useKeyPrefix;
+    public CacheServiceImpl(RedisCacheUtil redisCacheUtil, 
+                          @Value("${spring.cache.type}") String cacheType,
+                          CacheKeyUtil cacheKeyUtil) {
+        this.redisCacheUtil = redisCacheUtil;
+        this.cacheType = cacheType;
+        this.cacheKeyUtil = cacheKeyUtil;
+    }
 
     @Override
-    public User getCachedUser(String userId) {
+    public UserEntity getCachedUser(String userId) {
         logger.debug("Attempting to get cached user for userId: {}", userId);
         try {
-            // Get cached user map
-            @SuppressWarnings("unchecked")
-            java.util.Map<String, Object> cachedUserMap = redisCacheUtil.getCachedUser(userId, java.util.Map.class);
-            if (cachedUserMap != null) {
+            Map<Object, Object> cachedUserMap = redisCacheUtil.getCachedUser(userId);
+            if (cachedUserMap != null && !cachedUserMap.isEmpty()) {
                 logger.debug("Cache hit for user with userId: {}", userId);
-                try {
-                    // Convert map back to proto
-                    User cachedUser = convertMapToUser(cachedUserMap);
-                    if (cachedUser != null && cachedUser.getUserId() != null && !cachedUser.getUserId().isEmpty()) {
-                        logger.debug("Successfully retrieved cached user for userId: {}", userId);
-                        return cachedUser;
-                    } else {
-                        logger.warn("Cached user has invalid data for userId: {} - removing from cache", userId);
-                        redisCacheUtil.invalidateUserCache(userId);
-                    }
-                } catch (Exception conversionEx) {
-                    logger.warn("Failed to convert cached user map for userId: {} - removing from cache", userId, conversionEx);
+                UserEntity cachedUser = mapToUserEntity(cachedUserMap);
+                if (cachedUser != null && cachedUser.getUserId() != null && !cachedUser.getUserId().isEmpty()) {
+                    attachAddressesToUser(cachedUser);
+                    logger.debug("Successfully retrieved cached user with addresses for userId: {}", userId);
+                    return cachedUser;
+                } else {
+                    logger.warn("Cached user has invalid data for userId: {} - removing from cache", userId);
                     redisCacheUtil.invalidateUserCache(userId);
                 }
             }
         } catch (Exception e) {
             logger.error("Error retrieving cached user for userId: {} - falling back to database", userId, e);
-            // Remove invalid cache entry and continue without caching
             try {
                 redisCacheUtil.invalidateUserCache(userId);
             } catch (Exception cleanupEx) {
@@ -73,153 +65,92 @@ public class CacheServiceImpl implements ICacheService {
         return null;
     }
 
-    /**
-     * Convert cached map back to User proto
-     */
-    private User convertMapToUser(java.util.Map<String, Object> userMap) {
-        try {
-            User.Builder builder = User.newBuilder();
-            
-            if (userMap.get("userId") != null) {
-                builder.setUserId(userMap.get("userId").toString());
-            }
-            if (userMap.get("fullName") != null) {
-                builder.setFullName(userMap.get("fullName").toString());
-            }
-            if (userMap.get("email") != null) {
-                builder.setEmail(userMap.get("email").toString());
-            }
-            if (userMap.get("phone") != null) {
-                builder.setPhone(userMap.get("phone").toString());
-            }
-            if (userMap.get("gender") != null) {
-                try {
-                    builder.setGender(com.nuclei.user.v1.messages.Gender.valueOf(userMap.get("gender").toString()));
-                } catch (IllegalArgumentException e) {
-                    builder.setGender(com.nuclei.user.v1.messages.Gender.DUMMY_GENDER);
-                }
-            }
-            if (userMap.get("role") != null) {
-                try {
-                    builder.setRole(com.nuclei.user.v1.messages.UserRole.valueOf(userMap.get("role").toString()));
-                } catch (IllegalArgumentException e) {
-                    builder.setRole(com.nuclei.user.v1.messages.UserRole.DUMMY_USER_ROLE);
-                }
-            }
-            
-            return builder.build();
-        } catch (Exception e) {
-            logger.error("Error converting map to user proto", e);
-            return null;
-        }
-    }
-
     @Override
-    public void cacheUser(String userId, User user) {
+    public void cacheUser(String userId, UserEntity user) {
         if (user != null) {
             logger.debug("Caching user for userId: {}", userId);
             try {
-                // Convert proto to simple map for caching to avoid serialization issues
-                java.util.Map<String, Object> userMap = convertUserToMap(user);
+                Map<String, Object> userMap = userEntityToMap(user);
                 redisCacheUtil.cacheUser(userId, userMap);
-                logger.debug("Successfully cached user for userId: {}", userId);
+
+                if (user.getAddresses() != null && !user.getAddresses().isEmpty()) {
+                    cacheUserAddresses(userId, user.getAddresses());
+                }
+                
+                logger.debug("Successfully cached user and addresses for userId: {}", userId);
             } catch (Exception e) {
                 logger.error("Error caching user for userId: {} - caching disabled for this user", userId, e);
-                // Don't throw exception - just log and continue without caching
             }
         }
-    }
-
-    /**
-     * Convert User proto to simple map for caching
-     */
-    private java.util.Map<String, Object> convertUserToMap(User user) {
-        java.util.Map<String, Object> map = new java.util.HashMap<>();
-        map.put("userId", user.getUserId());
-        map.put("fullName", user.getFullName());
-        map.put("email", user.getEmail());
-        map.put("phone", user.getPhone());
-        map.put("gender", user.getGender() != null ? user.getGender().name() : null);
-        map.put("role", user.getRole() != null ? user.getRole().name() : null);
-        // Don't cache addresses to avoid complexity
-        return map;
     }
 
     @Override
     public void invalidateUserCache(String userId) {
         logger.debug("Invalidating user cache for userId: {}", userId);
         redisCacheUtil.invalidateUserCache(userId);
+        invalidateUserAddressCaches(userId);
     }
 
     @Override
-    public void invalidateAllUserCaches() {
-        logger.debug("Invalidating all user caches");
-        redisCacheUtil.invalidateAllUserListCaches();
-    }
-
-    @Override
-    public Page<User> getCachedUserList(String cacheKey, int page, int size, String role) {
-        String fullCacheKey = buildUserListCacheKey(page, size, role);
-        logger.debug("Attempting to get cached user list for key: {}", fullCacheKey);
-        
+    public Page<UserEntity> getCachedUserList(String cacheKey, int page, int size, String role) {
+        logger.debug("Attempting to get cached user list for key: {}", cacheKey);
         try {
-            // Get cached user maps
-            @SuppressWarnings("unchecked")
-            java.util.List<java.util.Map<String, Object>> cachedUserMaps = redisCacheUtil.getCachedUserList(fullCacheKey, java.util.List.class);
-            if (cachedUserMaps != null && !cachedUserMaps.isEmpty()) {
+            String fullCacheKey = cacheKeyUtil.buildUserListCacheKey(page, size, role);
+            Map<Object, Object> cachedUserListMap = redisCacheUtil.getCachedUserList(fullCacheKey);
+            
+            if (cachedUserListMap != null && !cachedUserListMap.isEmpty()) {
                 logger.debug("Cache hit for user list with key: {}", fullCacheKey);
                 try {
-                    // Convert maps back to proto objects
-                    java.util.List<User> userList = cachedUserMaps.stream()
-                        .map(this::convertMapToUser)
-                        .filter(user -> user != null && user.getUserId() != null)
-                        .collect(java.util.stream.Collectors.toList());
-                    
-                    if (!userList.isEmpty()) {
-                        // Create a simple page with the cached data
-                        org.springframework.data.domain.PageRequest pageRequest = org.springframework.data.domain.PageRequest.of(page, size);
-                        Page<User> result = new org.springframework.data.domain.PageImpl<>(userList, pageRequest, userList.size());
-                        logger.debug("Successfully reconstructed user list page for key: {}", fullCacheKey);
-                        return result;
-                    } else {
-                        logger.warn("Failed to convert cached user maps for key: {} - removing from cache", fullCacheKey);
-                        redisCacheUtil.invalidateAllUserListCaches();
+                    List<UserEntity> userList = mapToUserList(cachedUserListMap);
+                    if (userList != null && !userList.isEmpty()) {
+                        List<UserEntity> validUsers = userList.stream()
+                            .filter(user -> user != null && user.getUserId() != null)
+                            .collect(Collectors.toList());
+                        
+                        if (!validUsers.isEmpty()) {
+                            batchAttachCachedAddressesToUsers(validUsers);
+                            PageRequest pageRequest = PageRequest.of(page, size);
+                            Page<UserEntity> reconstructedPage = new PageImpl<>(validUsers, pageRequest, validUsers.size());
+                            logger.debug("Successfully reconstructed user list page with addresses for key: {}", fullCacheKey);
+                            return reconstructedPage;
+                        } else {
+                            logger.warn("Failed to convert cached user list for key: {} - removing from cache", fullCacheKey);
+                            invalidateUserListCaches();
+                        }
                     }
                 } catch (Exception conversionEx) {
-                    logger.warn("Failed to convert cached user maps for key: {} - removing from cache", fullCacheKey, conversionEx);
-                    redisCacheUtil.invalidateAllUserListCaches();
+                    logger.warn("Failed to convert cached user list for key: {} - removing from cache", fullCacheKey, conversionEx);
+                    invalidateUserListCaches();
                 }
             }
         } catch (Exception e) {
-            logger.error("Error retrieving cached user list for key: {} - falling back to database", fullCacheKey, e);
-            // Remove invalid cache entry and continue without caching
+            logger.error("Error retrieving cached user list for key: {} - falling back to database", cacheKey, e);
             try {
-                redisCacheUtil.invalidateAllUserListCaches();
+                invalidateUserListCaches();
             } catch (Exception cleanupEx) {
-                logger.warn("Failed to cleanup invalid cache for key: {}", fullCacheKey, cleanupEx);
+                logger.warn("Failed to cleanup invalid cache for key: {}", cacheKey, cleanupEx);
             }
         }
-        
-        logger.debug("Cache miss for user list with key: {}", fullCacheKey);
+        logger.debug("Cache miss for user list with key: {}", cacheKey);
         return null;
     }
 
     @Override
-    public void cacheUserList(String cacheKey, Page<User> userList) {
-        if (userList != null && !userList.getContent().isEmpty()) {
-            String fullCacheKey = buildUserListCacheKey(userList.getNumber(), userList.getSize(), null);
-            logger.debug("Caching user list with key: {}", fullCacheKey);
+    public void cacheUserList(String cacheKey, Page<UserEntity> userList) {
+        if (userList != null && userList.hasContent()) {
+            logger.debug("Caching user list with key: {}", cacheKey);
             try {
-                // Cache only the user content as a simple list to avoid PageImpl issues
-                java.util.List<java.util.Map<String, Object>> userMaps = userList.getContent().stream()
-                    .map(this::convertUserToMap)
-                    .collect(java.util.stream.Collectors.toList());
-                
-                redisCacheUtil.cacheUserList(fullCacheKey, userMaps);
-                logger.debug("Successfully cached user list with key: {}", fullCacheKey);
+                userList.getContent().forEach(user -> {
+                    if (user.getUserId() != null) {
+                        cacheUser(user.getUserId(), user);
+                    }
+                });
+
+                Map<String, Object> userListMap = userPageToMap(userList);
+                redisCacheUtil.cacheUserList(cacheKey, userListMap);
+                logger.debug("Successfully cached user list with key: {}", cacheKey);
             } catch (Exception e) {
-                logger.error("Error caching user list with key: {} - caching disabled", fullCacheKey, e);
-                // Don't throw exception - just log and continue without caching
+                logger.error("Error caching user list with key: {} - caching disabled", cacheKey, e);
             }
         }
     }
@@ -231,17 +162,14 @@ public class CacheServiceImpl implements ICacheService {
     }
 
     @Override
-    public Address getCachedAddress(String addressId) {
+    public AddressEntity getCachedAddress(String addressId) {
         logger.debug("Attempting to get cached address for addressId: {}", addressId);
         try {
-            // Get cached address map
-            @SuppressWarnings("unchecked")
-            java.util.Map<String, Object> cachedAddressMap = redisCacheUtil.getCachedAddress(addressId, java.util.Map.class);
-            if (cachedAddressMap != null) {
+            Map<Object, Object> cachedAddressMap = redisCacheUtil.getCachedAddress(addressId);
+            if (cachedAddressMap != null && !cachedAddressMap.isEmpty()) {
                 logger.debug("Cache hit for address with addressId: {}", addressId);
                 try {
-                    // Convert map back to proto
-                    Address cachedAddress = convertMapToAddress(cachedAddressMap);
+                    AddressEntity cachedAddress = mapToAddressEntity(cachedAddressMap);
                     if (cachedAddress != null) {
                         logger.debug("Successfully retrieved cached address for addressId: {}", addressId);
                         return cachedAddress;
@@ -250,13 +178,12 @@ public class CacheServiceImpl implements ICacheService {
                         redisCacheUtil.invalidateAddressCache(addressId);
                     }
                 } catch (Exception conversionEx) {
-                    logger.warn("Failed to convert cached address map for addressId: {} - removing from cache", addressId, conversionEx);
+                    logger.warn("Failed to convert cached address for addressId: {} - removing from cache", addressId, conversionEx);
                     redisCacheUtil.invalidateAddressCache(addressId);
                 }
             }
         } catch (Exception e) {
             logger.error("Error retrieving cached address for addressId: {} - falling back to database", addressId, e);
-            // Remove invalid cache entry and continue without caching
             try {
                 redisCacheUtil.invalidateAddressCache(addressId);
             } catch (Exception cleanupEx) {
@@ -267,67 +194,19 @@ public class CacheServiceImpl implements ICacheService {
         return null;
     }
 
-    /**
-     * Convert cached map back to Address proto
-     */
-    private Address convertMapToAddress(java.util.Map<String, Object> addressMap) {
-        try {
-            Address.Builder builder = Address.newBuilder();
-            
-            if (addressMap.get("street_line1") != null) {
-                builder.setStreetLine1(addressMap.get("street_line1").toString());
-            }
-            if (addressMap.get("street_line2") != null) {
-                builder.setStreetLine2(addressMap.get("street_line2").toString());
-            }
-            if (addressMap.get("city") != null) {
-                builder.setCity(addressMap.get("city").toString());
-            }
-            if (addressMap.get("state") != null) {
-                builder.setState(addressMap.get("state").toString());
-            }
-            if (addressMap.get("postal_code") != null) {
-                builder.setPostalCode(addressMap.get("postal_code").toString());
-            }
-            if (addressMap.get("country") != null) {
-                builder.setCountry(addressMap.get("country").toString());
-            }
-            
-            return builder.build();
-        } catch (Exception e) {
-            logger.error("Error converting map to address proto", e);
-            return null;
-        }
-    }
-
     @Override
-    public void cacheAddress(String addressId, Address address) {
+    public void cacheAddress(String addressId, AddressEntity address) {
         if (address != null) {
             logger.debug("Caching address for addressId: {}", addressId);
             try {
-                // Convert proto to simple map for caching to avoid serialization issues
-                java.util.Map<String, Object> addressMap = convertAddressToMap(address);
+                Map<String, Object> addressMap = addressEntityToMap(address);
                 redisCacheUtil.cacheAddress(addressId, addressMap);
+
                 logger.debug("Successfully cached address for addressId: {}", addressId);
             } catch (Exception e) {
                 logger.error("Error caching address for addressId: {} - caching disabled for this address", addressId, e);
-                // Don't throw exception - just log and continue without caching
             }
         }
-    }
-
-    /**
-     * Convert Address proto to simple map for caching
-     */
-    private java.util.Map<String, Object> convertAddressToMap(Address address) {
-        java.util.Map<String, Object> map = new java.util.HashMap<>();
-        map.put("street_line1", address.getStreetLine1());
-        map.put("street_line2", address.getStreetLine2());
-        map.put("city", address.getCity());
-        map.put("state", address.getState());
-        map.put("postal_code", address.getPostalCode());
-        map.put("country", address.getCountry());
-        return map;
     }
 
     @Override
@@ -336,80 +215,60 @@ public class CacheServiceImpl implements ICacheService {
         redisCacheUtil.invalidateAddressCache(addressId);
     }
 
-    @Override
-    public void invalidateAllAddressCaches() {
-        logger.debug("Invalidating all address caches");
-        // This would clear all address caches
-        // Implementation depends on specific requirements
-    }
+
 
     @Override
-    public java.util.List<Address> getCachedAddressList(String cacheKey) {
-        logger.debug("Attempting to get cached address list for key: {}", cacheKey);
+    public List<AddressEntity> getCachedAddressList(String cacheKey) {
         try {
-            // Get cached address maps
-            @SuppressWarnings("unchecked")
-            java.util.List<java.util.Map<String, Object>> cachedAddressMaps = redisCacheUtil.getCachedAddressList(cacheKey, java.util.List.class);
-            if (cachedAddressMaps != null && !cachedAddressMaps.isEmpty()) {
-                logger.debug("Cache hit for address list with key: {}", cacheKey);
+            Map<Object, Object> cachedAddressListMap = redisCacheUtil.getCachedAddressList(cacheKey);
+            if (cachedAddressListMap != null && !cachedAddressListMap.isEmpty()) {
                 try {
-                    // Convert maps back to proto objects
-                    java.util.List<Address> addressList = cachedAddressMaps.stream()
-                        .map(this::convertMapToAddress)
-                        .filter(address -> address != null)
-                        .collect(java.util.stream.Collectors.toList());
-                    
-                    if (!addressList.isEmpty()) {
-                        logger.debug("Successfully retrieved cached address list for key: {}", cacheKey);
-                        return addressList;
-                    } else {
-                        logger.warn("Failed to convert cached address maps for key: {} - removing from cache", cacheKey);
-                        // Extract userId from cache key and invalidate user's address caches
-                        String userId = extractUserIdFromAddressCacheKey(cacheKey);
-                        if (userId != null) {
-                            redisCacheUtil.invalidateAddressListCachesForUser(userId);
+                    List<AddressEntity> addressList = mapToAddressList(cachedAddressListMap);
+                    if (addressList != null && !addressList.isEmpty()) {
+                        List<AddressEntity> validAddresses = addressList.stream()
+                            .filter(address -> address != null)
+                            .collect(Collectors.toList());
+                        
+                        if (!validAddresses.isEmpty()) {
+                            logger.debug("Cache hit for address list with key: {}", cacheKey);
+                            return validAddresses;
+                        } else {
+                            logger.warn("Failed to convert cached address list for key: {} - removing from cache", cacheKey);
+                            redisCacheUtil.invalidateAddressListCachesForUser(cacheKey);
                         }
                     }
                 } catch (Exception conversionEx) {
-                    logger.warn("Failed to convert cached address maps for key: {} - removing from cache", cacheKey, conversionEx);
-                    // Extract userId from cache key and invalidate user's address caches
-                    String userId = extractUserIdFromAddressCacheKey(cacheKey);
-                    if (userId != null) {
-                        redisCacheUtil.invalidateAddressListCachesForUser(userId);
-                    }
+                    logger.warn("Failed to convert cached address list for key: {} - removing from cache", cacheKey, conversionEx);
+                    redisCacheUtil.invalidateAddressListCachesForUser(cacheKey);
                 }
             }
         } catch (Exception e) {
             logger.error("Error retrieving cached address list for key: {} - falling back to database", cacheKey, e);
-            // Extract userId from cache key and invalidate user's address caches
             try {
-                String userId = extractUserIdFromAddressCacheKey(cacheKey);
-                if (userId != null) {
-                    redisCacheUtil.invalidateAddressListCachesForUser(userId);
-                }
+                redisCacheUtil.invalidateAddressListCachesForUser(cacheKey);
             } catch (Exception cleanupEx) {
                 logger.warn("Failed to cleanup invalid cache for key: {}", cacheKey, cleanupEx);
             }
         }
-        logger.debug("Cache miss for address list with key: {}", cacheKey);
         return null;
     }
 
     @Override
-    public void cacheAddressList(String cacheKey, java.util.List<Address> addressList) {
+    public void cacheAddressList(String cacheKey, List<AddressEntity> addressList) {
         if (addressList != null && !addressList.isEmpty()) {
             logger.debug("Caching address list with key: {}", cacheKey);
             try {
-                // Convert proto objects to simple maps for caching to avoid serialization issues
-                java.util.List<java.util.Map<String, Object>> addressMaps = addressList.stream()
-                    .map(this::convertAddressToMap)
-                    .collect(java.util.stream.Collectors.toList());
-                
-                redisCacheUtil.cacheAddressList(cacheKey, addressMaps);
+                addressList.forEach(address -> {
+                    if (address.getId() != null) {
+                        cacheAddress(address.getId().toString(), address);
+                    }
+                });
+
+                Map<String, Object> addressListMap = addressListToMap(addressList);
+                redisCacheUtil.cacheAddressList(cacheKey, addressListMap);
                 logger.debug("Successfully cached address list with key: {}", cacheKey);
             } catch (Exception e) {
                 logger.error("Error caching address list with key: {} - caching disabled", cacheKey, e);
-                // Don't throw exception - just log and continue without caching
             }
         }
     }
@@ -417,7 +276,7 @@ public class CacheServiceImpl implements ICacheService {
     @Override
     public void invalidateAddressListCachesForUser(String userId) {
         logger.debug("Invalidating address list caches for user: {}", userId);
-        // Implementation depends on specific requirements
+        redisCacheUtil.invalidateAddressListCachesForUser(userId);
     }
 
     @Override
@@ -444,47 +303,251 @@ public class CacheServiceImpl implements ICacheService {
         return "redis".equalsIgnoreCase(cacheType);
     }
 
-    /**
-     * Build cache key for user list based on pagination and filters
-     */
-    private String buildUserListCacheKey(int page, int size, String role) {
-        StringBuilder keyBuilder = new StringBuilder();
-        keyBuilder.append("page:").append(page)
-                 .append(":size:").append(size);
+    // -----------------------
+    // Private conversion methods
+    // -----------------------
+
+    private Map<String, Object> userEntityToMap(UserEntity user) {
+        Map<String, Object> map = new HashMap<>();
+        map.put("userId", user.getUserId());
+        map.put("fullName", user.getFullName());
+        map.put("email", user.getEmail());
+        map.put("phone", user.getPhone());
+        map.put("gender", user.getGender());
+        map.put("role", user.getRole());
+        map.put("status", user.isStatus());
         
-        if (role != null && !role.trim().isEmpty()) {
-            keyBuilder.append(":role:").append(role.toLowerCase());
+        // Store address IDs instead of full address objects to avoid circular references
+        if (user.getAddresses() != null && !user.getAddresses().isEmpty()) {
+            List<String> addressIds = user.getAddresses().stream()
+                .map(address -> address.getId() != null ? address.getId().toString() : null)
+                .filter(id -> id != null)
+                .collect(Collectors.toList());
+            map.put("addressIds", addressIds);
         }
         
-        return keyBuilder.toString();
+        return map;
     }
 
-    /**
-     * Build cache key for address list based on user and filters
-     */
-    private String buildAddressListCacheKey(String userId, String filters) {
-        StringBuilder keyBuilder = new StringBuilder();
-        keyBuilder.append("user:").append(userId);
+    private UserEntity mapToUserEntity(Map<Object, Object> map) {
+        UserEntity user = new UserEntity();
+        user.setUserId((String) map.get("userId"));
+        user.setFullName((String) map.get("fullName"));
+        user.setEmail((String) map.get("email"));
+        user.setPhone((String) map.get("phone"));
+        user.setGender((String) map.get("gender"));
+        user.setRole((String) map.get("role"));
+        user.setStatus((Boolean) map.get("status"));
         
-        if (filters != null && !filters.trim().isEmpty()) {
-            keyBuilder.append(":filters:").append(filters);
+        // Note: addresses will be attached later via attachCachedAddressesToUser
+        return user;
+    }
+
+    private Map<String, Object> addressEntityToMap(AddressEntity address) {
+        Map<String, Object> map = new java.util.HashMap<>();
+        map.put("addressId", address.getId());
+        map.put("streetLine1", address.getStreetLine1());
+        map.put("streetLine2", address.getStreetLine2());
+        map.put("city", address.getCity());
+        map.put("state", address.getState());
+        map.put("postalCode", address.getPostalCode());
+        map.put("country", address.getCountry());
+        map.put("status", address.isStatus());
+        
+        // Store user ID instead of full user object to avoid circular references
+        if (address.getUser() != null && address.getUser().getUserId() != null) {
+            map.put("userId", address.getUser().getUserId());
         }
         
-        return keyBuilder.toString();
+        return map;
     }
 
-    /**
-     * Extract userId from a cache key for address lists.
-     * This is a placeholder and needs actual implementation based on cache key format.
-     * For now, it assumes a simple "user:{userId}" prefix.
-     */
-    private String extractUserIdFromAddressCacheKey(String cacheKey) {
-        if (cacheKey.startsWith("user:")) {
-            String[] parts = cacheKey.split(":");
-            if (parts.length > 1) {
-                return parts[1];
+    private AddressEntity mapToAddressEntity(Map<Object, Object> map) {
+        AddressEntity address = new AddressEntity();
+        
+        // Safely handle addressId conversion from Integer to Long
+        Object addressIdObj = map.get("addressId");
+        if (addressIdObj != null) {
+            if (addressIdObj instanceof Integer) {
+                address.setId(((Integer) addressIdObj).longValue());
+            } else if (addressIdObj instanceof Long) {
+                address.setId((Long) addressIdObj);
+            } else if (addressIdObj instanceof String) {
+                try {
+                    address.setId(Long.parseLong((String) addressIdObj));
+                } catch (NumberFormatException e) {
+                    logger.warn("Invalid addressId format: {}", addressIdObj);
+                    address.setId(null);
+                }
+            } else {
+                logger.warn("Unsupported addressId type: {} for value: {}", addressIdObj.getClass().getSimpleName(), addressIdObj);
+                address.setId(null);
             }
+        } else {
+            address.setId(null);
+        }
+        
+        // Handle optional fields safely
+        address.setStreetLine1((String) map.get("streetLine1"));
+        address.setStreetLine2((String) map.get("streetLine2"));
+        address.setCity((String) map.get("city"));
+        address.setState((String) map.get("state"));
+        address.setPostalCode((String) map.get("postalCode"));
+        address.setCountry((String) map.get("country"));
+        
+        return address;
+    }
+
+    private Map<String, Object> userPageToMap(Page<UserEntity> userPage) {
+        Map<String, Object> map = new HashMap<>();
+        map.put("content", userPage.getContent().stream()
+            .map(this::userEntityToMap)
+            .collect(Collectors.toList()));
+        map.put("totalElements", userPage.getTotalElements());
+        map.put("totalPages", userPage.getTotalPages());
+        map.put("size", userPage.getSize());
+        map.put("number", userPage.getNumber());
+        return map;
+    }
+
+    private List<UserEntity> mapToUserList(Map<Object, Object> map) {
+        @SuppressWarnings("unchecked")
+        List<Map<Object, Object>> contentMaps = (List<Map<Object, Object>>) map.get("content");
+        if (contentMaps != null) {
+            List<UserEntity> users = contentMaps.stream()
+                .map(this::mapToUserEntity)
+                .collect(Collectors.toList());
+            
+            // Ensure each user has mutable address list
+            users.forEach(user -> {
+                if (user.getAddresses() == null) {
+                    user.setAddresses(new ArrayList<>());
+                } else if (!(user.getAddresses() instanceof ArrayList)) {
+                    user.setAddresses(new ArrayList<>(user.getAddresses()));
+                }
+            });
+            
+            return users;
         }
         return null;
+    }
+
+    private Map<String, Object> addressListToMap(List<AddressEntity> addressList) {
+        Map<String, Object> map = new HashMap<>();
+        map.put("addresses", addressList.stream()
+            .map(this::addressEntityToMap)
+            .collect(Collectors.toList()));
+        map.put("count", addressList.size());
+        return map;
+    }
+
+    private List<AddressEntity> mapToAddressList(Map<Object, Object> map) {
+        @SuppressWarnings("unchecked")
+        List<Map<Object, Object>> addressMaps = (List<Map<Object, Object>>) map.get("addresses");
+        if (addressMaps != null) {
+            return addressMaps.stream()
+                .map(this::mapToAddressEntity)
+                .collect(Collectors.toList());
+        }
+        return null;
+    }
+
+    // -----------------------
+    // Private helper methods for address handling
+    // -----------------------
+
+    /**
+     * Cache user addresses separately to avoid circular references
+     */
+    private void cacheUserAddresses(String userId, List<AddressEntity> addresses) {
+        if (addresses != null && !addresses.isEmpty()) {
+            // Cache each address individually
+            addresses.forEach(address -> {
+                if (address.getId() != null) {
+                    cacheAddress(address.getId().toString(), address);
+                }
+            });
+
+            String addressListKey = cacheKeyUtil.buildAddressListCacheKey(userId);
+            cacheAddressList(addressListKey, addresses);
+
+            logger.debug("Cached {} addresses for user: {}", addresses.size(), userId);
+        }
+    }
+
+    /**
+     * Simplified method to attach addresses to users efficiently
+     * This reduces complexity by directly mapping addresses to users
+     */
+    private void attachAddressesToUser(UserEntity user) {
+        if (user == null || user.getUserId() == null) {
+            return;
+        }
+        
+        try {
+            String addressListKey = cacheKeyUtil.buildAddressListCacheKey(user.getUserId());
+            List<AddressEntity> cachedAddresses = getCachedAddressList(addressListKey);
+            
+            if (cachedAddresses != null && !cachedAddresses.isEmpty()) {
+                user.setAddresses(new ArrayList<>(cachedAddresses));
+                logger.debug("Attached {} cached addresses to user: {}", cachedAddresses.size(), user.getUserId());
+                return;
+            }
+            
+            // If no cached addresses, set empty list
+            user.setAddresses(new ArrayList<>());
+            logger.debug("No cached addresses found for user: {} - setting empty list", user.getUserId());
+            
+        } catch (Exception e) {
+            logger.warn("Failed to attach addresses to user: {} - setting empty list", user.getUserId(), e);
+            user.setAddresses(new ArrayList<>());
+        }
+    }
+
+    /**
+     * Batch attach cached addresses to multiple users efficiently
+     */
+    private void batchAttachCachedAddressesToUsers(List<UserEntity> users) {
+        if (users == null || users.isEmpty()) {
+            return;
+        }
+        
+        try {
+            for (UserEntity user : users) {
+                if (user != null) {
+                    attachAddressesToUser(user);
+                }
+            }
+            logger.debug("Batch attached addresses to {} users", users.size());
+        } catch (Exception e) {
+            logger.warn("Failed to batch attach addresses to users - setting empty lists", e);
+            users.forEach(user -> {
+                if (user != null) {
+                    user.setAddresses(new ArrayList<>());
+                }
+            });
+        }
+    }
+
+    /**
+     * Invalidate all address caches for a specific user
+     */
+    private void invalidateUserAddressCaches(String userId) {
+        try {
+
+            Map<Object, Object> userMap = redisCacheUtil.getCachedUser(userId);
+            if (userMap != null && userMap.containsKey("addressIds")) {
+                @SuppressWarnings("unchecked")
+                List<String> addressIds = (List<String>) userMap.get("addressIds");
+                if (addressIds != null) {
+                    addressIds.forEach(this::invalidateAddressCache);
+                    logger.debug("Invalidated {} address caches for user: {}", addressIds.size(), userId);
+                }
+            }
+
+            invalidateAddressListCachesForUser(userId);
+        } catch (Exception e) {
+            logger.warn("Failed to invalidate address caches for user: {}", userId, e);
+        }
     }
 }

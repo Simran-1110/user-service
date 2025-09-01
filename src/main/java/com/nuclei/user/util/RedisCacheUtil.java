@@ -2,14 +2,11 @@ package com.nuclei.user.util;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.cache.Cache;
-import org.springframework.cache.CacheManager;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Component;
 
-import java.util.Collection;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -18,11 +15,11 @@ public class RedisCacheUtil {
 
     private static final Logger logger = LoggerFactory.getLogger(RedisCacheUtil.class);
 
-    @Autowired
-    private CacheManager cacheManager;
+    private final RedisTemplate<String, Object> redisTemplate;
 
-    @Autowired
-    private RedisTemplate<String, Object> redisTemplate;
+    public RedisCacheUtil(RedisTemplate<String, Object> redisTemplate) {
+        this.redisTemplate = redisTemplate;
+    }
 
     @Value("${redis.cache.key-prefix.user}")
     private String userKeyPrefix;
@@ -49,12 +46,13 @@ public class RedisCacheUtil {
     private long addressListCacheTtl;
 
     /**
-     * Cache a user object
+     * Cache a user object using Redis Hash operations
      */
-    public void cacheUser(String userId, Object user) {
+    public void cacheUser(String userId, Map<String, Object> userData) {
         try {
             String key = userKeyPrefix + userId;
-            redisTemplate.opsForValue().set(key, user, userCacheTtl, TimeUnit.SECONDS);
+            redisTemplate.opsForHash().putAll(key, userData);
+            redisTemplate.expire(key, userCacheTtl, TimeUnit.SECONDS);
             logger.debug("Cached user with key: {}", key);
         } catch (Exception e) {
             logger.error("Error caching user with userId: {}", userId, e);
@@ -62,12 +60,13 @@ public class RedisCacheUtil {
     }
 
     /**
-     * Cache a user list
+     * Cache a user list using Redis Hash operations
      */
-    public void cacheUserList(String cacheKey, Object userList) {
+    public void cacheUserList(String cacheKey, Map<String, Object> userListData) {
         try {
             String key = userListKeyPrefix + cacheKey;
-            redisTemplate.opsForValue().set(key, userList, userListCacheTtl, TimeUnit.SECONDS);
+            redisTemplate.opsForHash().putAll(key, userListData);
+            redisTemplate.expire(key, userListCacheTtl, TimeUnit.SECONDS);
             logger.debug("Cached user list with key: {}", key);
         } catch (Exception e) {
             logger.error("Error caching user list with key: {}", cacheKey, e);
@@ -75,12 +74,13 @@ public class RedisCacheUtil {
     }
 
     /**
-     * Cache an address object
+     * Cache an address object using Redis Hash operations
      */
-    public void cacheAddress(String addressId, Object address) {
+    public void cacheAddress(String addressId, Map<String, Object> addressData) {
         try {
             String key = addressKeyPrefix + addressId;
-            redisTemplate.opsForValue().set(key, address, addressCacheTtl, TimeUnit.SECONDS);
+            redisTemplate.opsForHash().putAll(key, addressData);
+            redisTemplate.expire(key, addressCacheTtl, TimeUnit.SECONDS);
             logger.debug("Cached address with key: {}", key);
         } catch (Exception e) {
             logger.error("Error caching address with addressId: {}", addressId, e);
@@ -88,12 +88,13 @@ public class RedisCacheUtil {
     }
 
     /**
-     * Cache an address list
+     * Cache an address list using Redis Hash operations
      */
-    public void cacheAddressList(String cacheKey, Object addressList) {
+    public void cacheAddressList(String cacheKey, Map<String, Object> addressListData) {
         try {
             String key = addressListKeyPrefix + cacheKey;
-            redisTemplate.opsForValue().set(key, addressList, addressListCacheTtl, TimeUnit.SECONDS);
+            redisTemplate.opsForHash().putAll(key, addressListData);
+            redisTemplate.expire(key, addressListCacheTtl, TimeUnit.SECONDS);
             logger.debug("Cached address list with key: {}", key);
         } catch (Exception e) {
             logger.error("Error caching address list with key: {}", cacheKey, e);
@@ -101,18 +102,15 @@ public class RedisCacheUtil {
     }
 
     /**
-     * Get a cached user
+     * Get a cached user as Map
      */
-    @SuppressWarnings("unchecked")
-    public <T> T getCachedUser(String userId, Class<T> clazz) {
+    public Map<Object, Object> getCachedUser(String userId) {
         try {
             String key = userKeyPrefix + userId;
-            Object cached = redisTemplate.opsForValue().get(key);
-            if (cached != null) {
-                logger.debug("Cache hit for user with key: {}", key);
-                return (T) cached;
+            Map<Object, Object> cached = redisTemplate.opsForHash().entries(key);
+            if (cached != null && !cached.isEmpty()) {
+                return cached;
             }
-            logger.debug("Cache miss for user with key: {}", key);
             return null;
         } catch (Exception e) {
             logger.error("Error retrieving cached user with userId: {}", userId, e);
@@ -121,18 +119,15 @@ public class RedisCacheUtil {
     }
 
     /**
-     * Get a cached user list
+     * Get a cached user list as Map
      */
-    @SuppressWarnings("unchecked")
-    public <T> T getCachedUserList(String cacheKey, Class<T> clazz) {
+    public Map<Object, Object> getCachedUserList(String cacheKey) {
         try {
             String key = userListKeyPrefix + cacheKey;
-            Object cached = redisTemplate.opsForValue().get(key);
-            if (cached != null) {
-                logger.debug("Cache hit for user list with key: {}", key);
-                return (T) cached;
+            Map<Object, Object> cached = redisTemplate.opsForHash().entries(key);
+            if (cached != null && !cached.isEmpty()) {
+                return cached;
             }
-            logger.debug("Cache miss for user list with key: {}", key);
             return null;
         } catch (Exception e) {
             logger.error("Error retrieving cached user list with key: {}", cacheKey, e);
@@ -141,18 +136,15 @@ public class RedisCacheUtil {
     }
 
     /**
-     * Get a cached address
+     * Get a cached address as Map
      */
-    @SuppressWarnings("unchecked")
-    public <T> T getCachedAddress(String addressId, Class<T> clazz) {
+    public Map<Object, Object> getCachedAddress(String addressId) {
         try {
             String key = addressKeyPrefix + addressId;
-            Object cached = redisTemplate.opsForValue().get(key);
-            if (cached != null) {
-                logger.debug("Cache hit for address with key: {}", key);
-                return (T) cached;
+            Map<Object, Object> cached = redisTemplate.opsForHash().entries(key);
+            if (cached != null && !cached.isEmpty()) {
+                return cached;
             }
-            logger.debug("Cache miss for address with key: {}", key);
             return null;
         } catch (Exception e) {
             logger.error("Error retrieving cached address with addressId: {}", addressId, e);
@@ -161,18 +153,15 @@ public class RedisCacheUtil {
     }
 
     /**
-     * Get a cached address list
+     * Get a cached address list as Map
      */
-    @SuppressWarnings("unchecked")
-    public <T> T getCachedAddressList(String cacheKey, Class<T> clazz) {
+    public Map<Object, Object> getCachedAddressList(String cacheKey) {
         try {
             String key = addressListKeyPrefix + cacheKey;
-            Object cached = redisTemplate.opsForValue().get(key);
-            if (cached != null) {
-                logger.debug("Cache hit for address list with key: {}", key);
-                return (T) cached;
+            Map<Object, Object> cached = redisTemplate.opsForHash().entries(key);
+            if (cached != null && !cached.isEmpty()) {
+                return cached;
             }
-            logger.debug("Cache miss for address list with key: {}", key);
             return null;
         } catch (Exception e) {
             logger.error("Error retrieving cached address list with key: {}", cacheKey, e);
@@ -242,15 +231,9 @@ public class RedisCacheUtil {
      */
     public void invalidateAllCachesForUser(String userId) {
         try {
-            // Invalidate user cache
             invalidateUserCache(userId);
-            
-            // Invalidate user list caches
             invalidateAllUserListCaches();
-            
-            // Invalidate address list caches for the user
             invalidateAddressListCachesForUser(userId);
-            
             logger.debug("Invalidated all caches for user: {}", userId);
         } catch (Exception e) {
             logger.error("Error invalidating all caches for user: {}", userId, e);
@@ -262,14 +245,11 @@ public class RedisCacheUtil {
      */
     public void clearAllCaches() {
         try {
-            Collection<String> cacheNames = cacheManager.getCacheNames();
-            for (String cacheName : cacheNames) {
-                Cache cache = cacheManager.getCache(cacheName);
-                if (cache != null) {
-                    cache.clear();
-                }
+            Set<String> keys = redisTemplate.keys("*");
+            if (keys != null && !keys.isEmpty()) {
+                redisTemplate.delete(keys);
+                logger.info("Cleared {} caches", keys.size());
             }
-            logger.info("Cleared all caches");
         } catch (Exception e) {
             logger.error("Error clearing all caches", e);
         }
@@ -280,7 +260,7 @@ public class RedisCacheUtil {
      */
     public boolean cacheExists(String key) {
         try {
-            return Boolean.TRUE.equals(redisTemplate.hasKey(key));
+            return redisTemplate.hasKey(key);
         } catch (Exception e) {
             logger.error("Error checking cache existence for key: {}", key, e);
             return false;

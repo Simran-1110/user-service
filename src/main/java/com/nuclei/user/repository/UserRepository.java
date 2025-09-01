@@ -7,7 +7,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 
-public interface JpaUserRepository extends JpaRepository<UserEntity, Long> {
+public interface UserRepository extends JpaRepository<UserEntity, Long> {
 
   Optional<UserEntity> findByEmailHash(String emailHash);
 
@@ -22,4 +22,5 @@ public interface JpaUserRepository extends JpaRepository<UserEntity, Long> {
   Optional<UserEntity> findByIdAndStatusTrue(Long id);
 
   Optional<UserEntity> findByEmailHashAndStatusTrue(String email);
+
 }
