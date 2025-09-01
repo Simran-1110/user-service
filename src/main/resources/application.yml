@@ -1,21 +1,64 @@
 spring:
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
   datasource:
-    url: jdbc:mysql://localhost:3306/user_service
-    username: root
-    password: password
+    url: ${database.mysql.url}
+    username: ${database.mysql.username}
+    password: ${database.mysql.password}
     driver-class-name: com.mysql.cj.jdbc.Driver
+  jpa:
+    hibernate:
+      ddl-auto: ${JPA_DDL_AUTO:none}
+    show-sql: ${JPA_SHOW_SQL:false}
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQL8Dialect
+        format_sql: ${JPA_FORMAT_SQL:false}
   sql:
     init:
-      mode: always
+      mode: ${SQL_INIT_MODE:always}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+  cache:
+    type: redis
+    redis:
+      time-to-live: ${SPRING_CACHE_TTL:3600000}
+      use-key-prefix: true
+      key-prefix: "${SPRING_CACHE_KEY_PREFIX:user-service:}"
+
+# Redis Configuration (for direct access in RedisConfig)
+redis:
+  host: ${REDIS_HOST:localhost}
+  port: ${REDIS_PORT:6379}
+  password: ${REDIS_PASSWORD:}
+  database: ${REDIS_DATABASE:0}
+  cache:
+    key-prefix:
+      user: "${REDIS_CACHE_USER_PREFIX:user:}"
+      user-list: "${REDIS_CACHE_USER_LIST_PREFIX:user-list:}"
+      address: "${REDIS_CACHE_ADDRESS_PREFIX:address:}"
+      address-list: "${REDIS_CACHE_ADDRESS_LIST_PREFIX:address-list:}"
+    ttl:
+      user: ${REDIS_CACHE_USER_TTL:3600}
+      user-list: ${REDIS_CACHE_USER_LIST_TTL:1800}
+      address: ${REDIS_CACHE_ADDRESS_TTL:3600}
+      address-list: ${REDIS_CACHE_ADDRESS_LIST_TTL:1800}
 
 logging:
   level:
-    root: INFO
-    com.nuclei.assignment3: DEBUG
+    root: ${LOG_LEVEL_ROOT:INFO}
+    com.nuclei: ${LOG_LEVEL_NUCLEI:INFO}
+    com.nuclei.user.service.impl.CacheServiceImpl: ${LOG_LEVEL_CACHE:INFO}
+    com.nuclei.user.util.RedisCacheUtil: ${LOG_LEVEL_REDIS:INFO}
+    org.springframework.data.redis.core.RedisConnectionUtils: ${LOG_LEVEL_REDIS_CONN:WARN}
 
 server:
-  port: 8080
+  port: 8082
 
 grpc:
   server:
-    port: 9090
+    port: 9092

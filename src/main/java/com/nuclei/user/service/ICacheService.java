@@ -1,0 +1,52 @@
+package com.nuclei.user.service;
+
+import com.nuclei.user.entity.UserEntity;
+import com.nuclei.user.entity.AddressEntity;
+import com.nuclei.user.v1.messages.User;
+import com.nuclei.user.v1.messages.Address;
+import org.springframework.data.domain.Page;
+
+import java.util.List;
+
+public interface ICacheService {
+
+    /**
+     * User caching operations
+     */
+    UserEntity getCachedUser(String userId);
+    void cacheUser(String userId, UserEntity user);
+    void invalidateUserCache(String userId);
+
+    /**
+     * User list caching operations
+     */
+    Page<UserEntity> getCachedUserList(String cacheKey, int page, int size, String role);
+    void cacheUserList(String cacheKey, Page<UserEntity> userList);
+    void invalidateUserListCaches();
+
+    /**
+     * Address caching operations
+     */
+    AddressEntity getCachedAddress(String addressId);
+    void cacheAddress(String addressId, AddressEntity address);
+    void invalidateAddressCache(String addressId);
+
+    /**
+     * Address list caching operations
+     */
+    List<AddressEntity> getCachedAddressList(String cacheKey);
+    void cacheAddressList(String cacheKey, List<AddressEntity> addressList);
+    void invalidateAddressListCachesForUser(String userId);
+
+    /**
+     * Bulk cache invalidation operations
+     */
+    void invalidateAllCachesForUser(String userId);
+    void clearAllCaches();
+
+    /**
+     * Cache statistics
+     */
+    long getCacheSize();
+    boolean isCacheEnabled();
+}
